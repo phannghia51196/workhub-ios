@@ -39,6 +39,7 @@ struct Sheet: Codable {
 struct Person: Codable, Identifiable {
     let key: Int
     let name, id, dept: String
+    let position: String?
     let shifts: [String]
 }
 struct Roster: Codable {
@@ -104,6 +105,84 @@ actor Engine {
     @Published var showWaiting=false
     @Published var roster: Roster?
     @Published var alerts = Set<String>()
+    @Published var automatic = UserDefaults.standard.bool(forKey:"brf.enabled") {
+        didSet { UserDefaults.standard.set(automatic,forKey:"brf.enabled") }
+    }
+    @Published var lead = UserDefaults.standard.integer(forKey:"brf.minutes") == 0 ? 10 : UserDefaults.standard.integer(forKey:"brf.minutes") {
+        didSet { UserDefaults.standard.set(lead,forKey:"brf.minutes") }
+    }
+    @Published var autoCount = 0
+    @Published var configuring = false
+    @Published var reminderBase = UserDefaults.standard.string(forKey:"brf.station") ?? "PQC"
+    @Published var reminderMode = UserDefaults.standard.string(forKey:"brf.role") ?? "CP"
+    private var generation = 0
+    private let autoPrefix = "brf.auto."
+    func configure(_ enabled: Bool) async {
+        guard !configuring else { return }
+        configuring = true
+        defer { configuring = false }
+        if enabled {
+            do {
+                guard try await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]) else {
+                    throw Issue("Hãy bật thông báo cho WorkHub trong Cài đặt iPhone.")
+                }
+            } catch { message = error.localizedDescription; return }
+            reminderBase = station
+            reminderMode = role == "CM" ? "CM" : "CP"
+            UserDefaults.standard.set(reminderBase,forKey:"brf.station")
+            UserDefaults.standard.set(reminderMode,forKey:"brf.role")
+        }
+        automatic = enabled
+        await syncBRF()
+    }
+    func syncBRF() async {
+        generation += 1
+        let token = generation
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        guard token == generation else { return }
+        let old = pending.filter { $0.identifier.hasPrefix(autoPrefix) }.map { $0.identifier }
+        let manual = Set(pending.map { $0.identifier }.filter { !$0.hasPrefix(autoPrefix) })
+        if !automatic || demo {
+            center.removePendingNotificationRequests(withIdentifiers:old)
+            autoCount = 0
+            return
+        }
+        guard !locked, sheet != nil else { return }
+        let settings = await center.notificationSettings()
+        guard token == generation else { return }
+        if settings.authorizationStatus == .denied {
+            automatic = false
+            autoCount = 0
+            center.removePendingNotificationRequests(withIdentifiers:old)
+            message = "Thông báo BRF đã tắt. Hãy cấp quyền trong Cài đặt iPhone rồi bật lại."
+            return
+        }
+        do {
+            let rows = try await engine.call("flightsJSON",[reminderMode,reminderBase,Date().ms],as:[Flight].self)
+            guard token == generation else { return }
+            let minutes = lead
+            let upcoming = rows.filter { ($0.brief ?? .distantPast).timeIntervalSinceNow > Double(minutes*60) && !manual.contains($0.id) }
+                .sorted { ($0.brief ?? $0.start) < ($1.brief ?? $1.start) }
+            let batch = upcoming.prefix(max(0,60-manual.count))
+            let wanted = Set(batch.map { autoPrefix + $0.id })
+            center.removePendingNotificationRequests(withIdentifiers:old.filter { !wanted.contains($0) })
+            for f in batch {
+                guard token == generation else { return }
+                guard let time = f.brief else { continue }
+                let note = UNMutableNotificationContent()
+                note.title = "BRF " + time.vn("HH:mm") + " · 9G" + f.number
+                note.body = f.from + " → " + f.to + " · " + f.reg + " · STD " + f.start.vn("dd/MM HH:mm") + " (VN)"
+                note.sound = .default
+                let date = time.addingTimeInterval(-Double(minutes*60))
+                let parts = DutyPeriod.calendar.dateComponents([.timeZone,.year,.month,.day,.hour,.minute,.second],from:date)
+                let trigger = UNCalendarNotificationTrigger(dateMatching:parts,repeats:false)
+                let request = UNNotificationRequest(identifier:autoPrefix+f.id,content:note,trigger:trigger)
+                try await center.add(request)
+            }
+        } catch { message = error.localizedDescription }
+        await updateAlerts()
+    }
     @Published var network = ""
     @Published var tab = 0
     @Published var locked = UserDefaults.standard.bool(forKey: "lock")
@@ -149,6 +228,7 @@ actor Engine {
             } else {
                 info = try await engine.call("demoCrew",[Date().ms],as: Sheet.self)
             }
+            generation += 1
             revision += 1
             demo = url == nil
             sheet = info
@@ -170,6 +250,7 @@ actor Engine {
                 }
             }
             await updateAlerts()
+            await syncBRF()
         } catch { message = error.localizedDescription }
     }
     private func read(_ url: URL?) async throws -> Data? {
@@ -218,13 +299,15 @@ actor Engine {
     }
     func updateAlerts() async {
         let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
-        alerts = Set(pending.map { $0.identifier })
+        alerts = Set(pending.map { $0.identifier }.filter { !$0.hasPrefix(autoPrefix) })
+        autoCount = pending.filter { $0.identifier.hasPrefix(autoPrefix) }.count
     }
     func remind(_ flight: Flight) async {
         let center = UNUserNotificationCenter.current()
         if alerts.contains(flight.id) {
             center.removePendingNotificationRequests(withIdentifiers:[flight.id])
             alerts.remove(flight.id)
+            await syncBRF()
             return
         }
         guard let time = flight.brief, time.timeIntervalSinceNow > 600, !demo else { return }
@@ -270,6 +353,8 @@ actor Engine {
         do {
             if FileManager.default.fileExists(atPath:stored.path) { try FileManager.default.removeItem(at:stored) }
             revision += 1
+            generation += 1
+            autoCount = 0
             sheet=nil; flights=[]; roster=nil; demo=false; alerts=[]; filename=""; network=""
             UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
         } catch { message=error.localizedDescription }

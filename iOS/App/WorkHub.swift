@@ -1,5 +1,14 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
+
+private final class BRFPresenter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = BRFPresenter()
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner,.sound,.list])
+    }
+}
 
 private let amber = Color(red:1,green:0.72,blue:0.29)
 private let navy = Color(red:0.05,green:0.12,blue:0.23)
@@ -13,6 +22,7 @@ extension View {
     }
 }
 @main struct WorkHubApp: App {
+    init() { UNUserNotificationCenter.current().delegate = BRFPresenter.shared }
     @StateObject private var hub = Hub()
     @Environment(\.scenePhase) private var phase
     @AppStorage("palette") private var palette = 0
@@ -65,7 +75,9 @@ extension View {
                     await hub.load(nil)
                 }
                 #endif
-                await hub.restore()
+                if hub.sheet == nil { await hub.restore() }
+                else { await hub.syncBRF() }
+                await hub.updateAlerts()
                 while !Task.isCancelled {
                     await hub.refresh()
                     if hub.tab < 2 { await hub.updateLive() }
@@ -297,7 +309,7 @@ struct FlightInfo: View {
                     LabeledContent("STA",value:f.end.vn("dd/MM HH:mm"))
                     if let b=f.brief {
                         LabeledContent("Briefing",value:b.vn("dd/MM HH:mm"))
-                        if !hub.demo && (hub.alerts.contains(id) || b.timeIntervalSinceNow>600) {
+                        if !hub.demo && (hub.alerts.contains(id) || (!hub.automatic && b.timeIntervalSinceNow>600)) {
                             Button(hub.alerts.contains(id) ? "Hủy nhắc" : "Nhắc trước briefing 10 phút") { Task{await hub.remind(f)} }
                         }
                     }
@@ -409,6 +421,22 @@ struct Preferences: View {
         NavigationStack {
             Form {
                 SectionScene()
+                Section("Thông báo BRF") {
+                    Toggle("Tự động nhắc trước BRF",isOn:Binding(get:{ hub.automatic },set:{ value in
+                        Task { await hub.configure(value) }
+                    })).disabled(hub.configuring)
+                    Picker("Nhắc trước",selection:$hub.lead) {
+                        ForEach([5,10,15,20,30,60],id:\.self) { m in Text(String(m)+" phút").tag(m) }
+                    }.onChange(of:hub.lead) { _,_ in Task { await hub.syncBRF() } }
+                    if hub.automatic {
+                        Text(hub.reminderBase + " · " + (hub.reminderMode == "CP" ? "CP / FO" : "CM / CA") + " · " + String(hub.autoCount) + " nhắc tự động")
+                        if hub.station != hub.reminderBase || (hub.role != "ALL" && hub.role != hub.reminderMode) {
+                            Button("Dùng bộ lọc Tổng quan") { Task { await hub.configure(true) } }
+                        }
+                    }
+                    Text("Nhắc chặng đầu theo sân bay và nhóm đã chọn khi bật. Mọi chặng dùng CP / FO. Nhắc riêng đã đặt được giữ nguyên.").font(.caption).foregroundStyle(.secondary)
+                    Link("Cài đặt thông báo iPhone",destination:URL(string:UIApplication.openNotificationSettingsURLString)!)
+                }.modifier(SeasonalRows())
                 Section("Giao diện") {
                     Picker("Chủ đề",selection:$palette) {
                         Text("Tự động").tag(0)

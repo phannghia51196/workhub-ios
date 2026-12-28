@@ -206,9 +206,29 @@ struct DutyTable: View {
     let roster: Roster
     @State private var query = ""
     @ScaledMetric(relativeTo:.caption) private var height: CGFloat = 46
+    @AppStorage("schedule.department") private var selection = ""
+    @State private var job = ""
+    private let labels = ["DM":"Duty Manager","HDQ":"DSP HDQ","ASST":"DSP ASST HDQ","SGN":"DSP SGN","PQC":"DSP PQC"]
+    private var departments: [String] {
+        Array(Set(roster.employees.map { $0.dept })).sorted()
+    }
+    private var department: String {
+        if departments.contains(selection) { return selection }
+        return departments.first { $0 == "PQC" || $0 == "DSP PQC" } ?? departments.first ?? ""
+    }
+    private var members: [Person] {
+        let current = department
+        return roster.employees.filter { $0.dept == current }
+    }
+    private var jobs: [String] {
+        Array(Set(members.compactMap { $0.position }.filter { !$0.isEmpty })).sorted()
+    }
     private var people: [Person] {
-        roster.employees.filter {
-            query.isEmpty || ($0.name + " " + $0.id + " " + $0.dept).localizedStandardContains(query)
+        let selected = jobs.contains(job) ? job : ""
+        return members.filter { p in
+            let match = selected.isEmpty || p.position == selected
+            let text = [p.name,p.id,p.position ?? ""].joined(separator:" ")
+            return match && (query.isEmpty || text.localizedStandardContains(query))
         }
     }
     private func column(_ i: Int, _ rows: [Person], _ today: String) -> some View {
@@ -233,7 +253,22 @@ struct DutyTable: View {
         let rows = people
         let today = Date().vn("yyyy-MM-dd")
         Section {
-            TextField("Tìm tên, mã nhân viên hoặc bộ phận", text:$query)
+            Picker("Phòng ban / vị trí",selection:Binding(get:{ department },set:{ value in
+                selection=value
+                job=""
+                query=""
+            })) {
+                ForEach(departments,id:\.self) { d in
+                    Text(labels[d] ?? d).tag(d)
+                }
+            }.pickerStyle(.menu)
+            if !jobs.isEmpty {
+                Picker("Chức vụ",selection:$job) {
+                    Text("Tất cả").tag("")
+                    ForEach(jobs,id:\.self) { title in Text(title).tag(title) }
+                }.pickerStyle(.menu)
+            }
+            TextField("Tìm tên hoặc mã trong nhóm", text:$query)
                 .autocorrectionDisabled()
             if rows.isEmpty || roster.dates.isEmpty {
                 Text("Không có dữ liệu phù hợp").foregroundStyle(.secondary)
@@ -241,7 +276,7 @@ struct DutyTable: View {
                 ScrollViewReader { proxy in
                     VStack(alignment:.leading,spacing:8) {
                         HStack {
-                            Label("Chỉ xem",systemImage:"lock")
+                            Label(String(rows.count) + " người · Chỉ xem",systemImage:"lock")
                             Spacer()
                             if let idx = roster.dates.firstIndex(of:today) {
                                 Button("Hôm nay") { proxy.scrollTo(idx,anchor:.leading) }.buttonStyle(.borderless)

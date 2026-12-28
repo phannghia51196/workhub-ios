@@ -729,7 +729,11 @@ function parseRosterWorkbook(wb,year,month){
   let nameCol=header.findIndex(h=>/họ\s*tên|ho\s*ten/i.test(h));
   let idCol=header.findIndex(h=>/mã|ma\s*nv/i.test(h));
   let posCol=header.findIndex(h=>/vị\s*trí|vi\s*tri/i.test(h));
-  if(nameCol<0) nameCol=2; if(idCol<0) idCol=1; if(posCol<0) posCol=0;
+  const deptCol=header.findIndex(h=>/phòng\s*ban|phong\s*ban|bộ\s*phận|bo\s*phan|đơn\s*vị|department/i.test(h));
+  const titleCol=header.findIndex(h=>/chức\s*(vụ|danh)|chuc\s*(vu|danh)|position/i.test(h));
+  const jobCol=titleCol>=0 ? titleCol : (deptCol>=0 ? posCol : -1);
+  if(deptCol>=0) posCol=deptCol;
+  if(nameCol<0) nameCol=2; if(idCol<0) idCol=1; if(posCol<0 && titleCol!==0 && idCol!==0 && nameCol!==0) posCol=0;
   const dayCols=[];
   let start=nameCol+1;
   for(let c=start;c<headerRaw.length;c++){
@@ -768,7 +772,7 @@ function parseRosterWorkbook(wb,year,month){
     const d=dayNumFromHeader(headerRaw[c]);
     return dayIdxByNum.has(d) ? dayIdxByNum.get(d) : -1;
   });
-  const list=[]; let currentDept='DM';
+  const list=[]; let currentDept=posCol<0?'Chưa phân nhóm':'DM', currentJob='';
   const SHIFT_ONLY=/^(HC|M|E|C9|NL|P|SN|T|B|HC\+C9|OFF|NC|HS|HT|SS|ST|PS|PT|PN|PS1|PT1)$/i;
   const STOP_SECTION=/check\s*cơ\s*cấu|total\s*hdq|^ca\s*sáng|^ca\s*tối|^hành\s*chính|train+ing|^off$/i;
   for(let i=headerRow+1;i<rows.length;i++){
@@ -777,6 +781,9 @@ function parseRosterWorkbook(wb,year,month){
     const idRaw=String(r[idCol]||'').replace(/\s+/g,'').trim();
     const name=String(r[nameCol]||'').trim();
     if(STOP_SECTION.test(pos)||STOP_SECTION.test(name)||STOP_SECTION.test(idRaw)) break;
+    if(pos && pos!==currentDept) currentJob='';
+    const title=String(r[jobCol]||'').trim();
+    if(title) currentJob=title;
     if(pos){
       const mapped = ensureDept(pos);
       if(mapped) currentDept = mapped;
@@ -803,7 +810,7 @@ function parseRosterWorkbook(wb,year,month){
     });
     list.push({
       id:idRaw.replace(/^0+/,'')||idRaw,
-      name, dept: currentDept || 'DM', shifts,
+      name, dept: currentDept || 'DM', position:currentJob || null, shifts,
       key:list.length
     });
   }

@@ -112,3 +112,15 @@ assert.equal(timed[1].start,Date.UTC(2026,11,28,19,40))
 assert.equal(timed[1].brief,Date.UTC(2026,11,28,18,0))
 assert.equal(timed[1].end,Date.UTC(2026,11,29,0,55))
 console.log('Local base date rollover OK')
+
+const org=X.utils.book_new()
+X.utils.book_append_sheet(org,X.utils.aoa_to_sheet([
+ ['Phòng ban','Vị trí','Mã NV','Họ tên',26,27,28,29,30,31,1],
+ ['PQC','Trưởng ca','1101','DEMO A','M'],
+ ['','Điều phối','1102','DEMO B','E'],
+ ['','','1103','DEMO C','OFF'],
+ ['SGN','','1104','DEMO D','M']
+]),'Roster')
+const staff=JSON.parse(ctx.loadRoster(X.write(org,{type:'base64',bookType:'xlsx'}),2026,9)).employees
+assert.deepEqual(staff.map(p=>[p.dept,p.position]),[['PQC','Trưởng ca'],['PQC','Điều phối'],['PQC','Điều phối'],['SGN',null]])
+console.log('Roster departments and positions OK')
