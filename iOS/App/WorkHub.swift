@@ -356,7 +356,8 @@ struct FlightInfo: View {
 }
 
 struct Schedule: View {
-    @AppStorage("schedule.table") private var tableMode = true
+    @Environment(\.holidayDay) private var day
+    @State private var showPeriod = false
     @EnvironmentObject var hub: Hub
     @State private var period = DutyPeriod()
     @State private var picking = false
@@ -367,35 +368,44 @@ struct Schedule: View {
         NavigationStack {
             List {
                 Section {
-                    PeriodPicker(value:$period, title:"Kỳ trực")
                     HStack {
+                        Button { showPeriod.toggle() } label: {
+                            Label(period.date.vn("MM/yyyy"),systemImage:"calendar")
+                        }.accessibilityLabel("Chọn kỳ trực")
+                        Spacer()
                         Button("Lấy lịch") {
                             let date = period.date
                             Task { await hub.fetchRoster(date) }
-                        }
+                        }.disabled(hub.busy)
                         Spacer()
-                        Button("Mở tệp") { importing = period.date; picking = true }.disabled(hub.busy)
+                        Button("OFF") { leave = true }.fontWeight(.semibold).accessibilityLabel("Đăng ký OFF")
                         Spacer()
-                        Button("Đăng ký OFF") { leave = true }.fontWeight(.semibold)
-                    }.buttonStyle(.borderless)
+                        Button { importing = period.date; picking = true } label: {
+                            Image(systemName:"folder").frame(width:36,height:44)
+                        }.disabled(hub.busy).accessibilityLabel("Mở tệp lịch trực")
+                    }.buttonStyle(.borderless).font(.subheadline)
+                    if showPeriod { PeriodPicker(value:$period, title:"Kỳ trực") }
                 }.modifier(SeasonalRows())
                 if let r = hub.roster, r.month == period.month, r.year == period.year {
-                    Picker("Hiển thị",selection:$tableMode) {
-                        Text("Bảng trực").tag(true)
-                        Text("Lịch tháng").tag(false)
-                    }.pickerStyle(.segmented)
-                    if tableMode {
-                        DutyTable(roster:r).id(period.date)
-                    } else {
-                        DutyMonth(roster:r).id(period.date)
-                    }
+                    DutyTable(roster:r).id(period.date)
                 } else if hub.busy {
                     ProgressView("Đang tải lịch…")
                 } else {
-                    Text("Chọn Lấy lịch hoặc Mở tệp để xem ca trực theo tháng.").foregroundStyle(.secondary)
+                    Text("Chọn Lấy lịch hoặc biểu tượng thư mục để mở bảng trực.").foregroundStyle(.secondary)
                 }
-                SectionScene()
-            }.modifier(SeasonalScreen()).navigationTitle("Lịch trực").navigationBarTitleDisplayMode(.inline)
+            }.listSectionSpacing(8).environment(\.defaultMinListRowHeight,40)
+            .modifier(SeasonalScreen()).navigationTitle("Lịch trực").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let event = Festival.active(day) {
+                    ToolbarItem(placement:.principal) {
+                        HStack(spacing:8) {
+                            PaintedSky(event:event).frame(width:48,height:30).clipShape(RoundedRectangle(cornerRadius:7))
+                            Text("Lịch trực").font(.headline)
+                            Text(event.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+            }
             .sheet(isPresented:$leave) {
                 NavigationStack {
                     List { LeaveActions(period:$offPeriod) }
@@ -458,7 +468,7 @@ struct Preferences: View {
                     Button("Xóa dữ liệu trên máy",role:.destructive) { confirm = true }.disabled(hub.busy)
                 } footer: { Text("CREWLIST được lưu trên iPhone. Xóa dữ liệu sẽ hủy các nhắc briefing trong WorkHub.") }.modifier(SeasonalRows())
                 Button("Xem bộ sưu tập chủ đề") { showGallery = true }.modifier(SeasonalRows())
-                LabeledContent("WorkHub cho iPhone",value:"1.4.0").modifier(SeasonalRows())
+                UpdateSettings()
             }.modifier(SeasonalScreen()).navigationTitle("Cài đặt")
             .sheet(isPresented:$showGallery) { HolidayGallery() }
             .confirmationDialog("Xóa dữ liệu WorkHub?",isPresented:$confirm,titleVisibility:.visible) {
@@ -468,3 +478,57 @@ struct Preferences: View {
     }
 }
 
+
+private struct UpdateSettings: View {
+    private let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
+    private let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
+    private let site = URL(string:"https://workhub-iphone.feycob64.chatgpt.site/")!
+    @AppStorage("updates.auto") private var automatic = false
+    @State private var checking = false
+    @State private var status = ""
+    @State private var available: String?
+    var body: some View {
+        Section {
+            LabeledContent("WorkHub",value:version + " (" + build + ")")
+            Toggle("Tự kiểm tra khi mở Cài đặt",isOn:$automatic)
+            Button(checking ? "Đang kiểm tra…" : "Kiểm tra cập nhật") {
+                Task { await check() }
+            }.disabled(checking)
+            if let latest = available {
+                Link("Tải WorkHub " + latest + " · IPA",destination:site.appendingPathComponent("WorkHub-iOS-" + latest + ".ipa"))
+            }
+            if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+        } header: {
+            Text("Phiên bản và cập nhật")
+        } footer: {
+            Text("Cài đè IPA bằng SideStore với cùng tài khoản Apple. Giữ ứng dụng cũ trên máy. Tự kiểm tra chỉ tìm bản mới trên trang tải WorkHub.")
+        }.modifier(SeasonalRows()).task(id:automatic) { if automatic { await check() } }
+    }
+    @MainActor private func check() async {
+        guard !checking else { return }
+        checking = true
+        defer { checking = false }
+        available = nil
+        status = ""
+        do {
+            let request = URLRequest(url:site,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:12)
+            let (data,response) = try await URLSession.ephemeralRoster.data(for:request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.host == site.host else { throw URLError(.badServerResponse) }
+            let html = String(decoding:data,as:UTF8.self)
+            let pattern = try NSRegularExpression(pattern:#"href=["'](?:\./|/)?WorkHub-iOS-([0-9]+\.[0-9]+\.[0-9]+)\.ipa["']"#)
+            let matches = pattern.matches(in:html,range:NSRange(html.startIndex...,in:html))
+            let versions = matches.compactMap { match -> String? in
+                guard let range = Range(match.range(at:1),in:html) else { return nil }
+                return String(html[range])
+            }
+            guard let latest = versions.max(by:{ $0.compare($1,options:.numeric) == .orderedAscending }) else {
+                status = "Trang tải chưa có tệp IPA ghi rõ phiên bản."
+                return
+            }
+            if latest.compare(version,options:.numeric) == .orderedDescending { available = latest }
+            else { status = "Chưa có bản IPA mới hơn trên trang tải." }
+        } catch {
+            if !Task.isCancelled { status = "Không kiểm tra được phiên bản. Hãy thử lại khi có mạng." }
+        }
+    }
+}

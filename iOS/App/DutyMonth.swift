@@ -74,140 +74,85 @@ private extension Person {
     func code(_ index: Int) -> String { shifts.indices.contains(index) ? shifts[index] : "" }
 }
 
-struct DutyMonth: View {
+private struct ShiftSummary: View {
     let roster: Roster
-    @State private var selected = ""
-    @State private var personKey: Int?
-    @State private var choosing = false
-    @State private var search = ""
-    private var person: Person? { roster.employees.first { $0.key == personKey } }
-    private let days = ["T2","T3","T4","T5","T6","T7","CN"]
-    private let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 7)
-    private func offset(for first: String) -> Int {
-        let parts = first.split(separator:"-").compactMap { Int($0) }
+    let rows: [Person]
+    let now: Date
+    private struct Slot {
+        let name, code: String
+        let start, end: Date
+    }
+    private var slots: [Slot] {
         let cal = DutyPeriod.calendar
-        guard parts.count == 3, let d = cal.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else { return 0 }
-        return (cal.component(.weekday, from: d) + 5) % 7
-    }
-    private func count(_ index: Int) -> Int {
-        roster.employees.reduce(0) { $0 + (DutyCode.hours[$1.code(index)] == nil ? 0 : 1) }
-    }
-    private func dayCell(_ index: Int, current: Int, today: String) -> some View {
-        let date = roster.dates[index]
-        let day = String(date.suffix(2))
-        let month = String(date.dropFirst(5).prefix(2))
-        let label = index == 0 || day == "01" ? day + "/" + month : day
-        let code = person?.code(index) ?? ""
-        let value = person == nil ? String(count(index)) : (code.isEmpty ? "–" : code)
-        let tint = person == nil ? Color.teal : DutyCode.color(code)
-        let active = current == index
-        return Button { selected = date } label: {
-            VStack(spacing: 4) {
-                Text(label).font(.caption2.weight(.semibold))
-                    .foregroundStyle(date == today ? Color.red : Color.primary)
-                Text(value).font(.system(.caption, design:.rounded, weight:.bold))
-                    .foregroundStyle(Color.primary)
-                Capsule().fill(tint).frame(width: 15, height: 3)
-            }
-            .lineLimit(1).minimumScaleFactor(0.6)
-            .frame(maxWidth:.infinity, minHeight:54)
-            .background(tint.opacity(active ? 0.24 : 0.1), in: RoundedRectangle(cornerRadius:9))
-            .overlay(RoundedRectangle(cornerRadius:9).stroke(active ? Color.primary : Color.clear, lineWidth:1.5))
-        }.buttonStyle(.plain)
-        .accessibilityLabel(Text(date + ", " + (person == nil ? value + " người trực" : DutyCode.detail(code))))
-        .accessibilityAddTraits(active ? .isSelected : [])
-    }
-    private var chooser: some View {
-        NavigationStack {
-            List {
-                Button("Toàn đội") { personKey = nil; choosing = false }
-                ForEach(roster.employees.filter { p in
-                    search.isEmpty || (p.name + " " + p.id + " " + p.dept).localizedStandardContains(search)
-                }, id: \.key) { p in
-                    Button { personKey = p.key; choosing = false } label: {
-                        VStack(alignment:.leading) {
-                            Text(p.name).foregroundStyle(.primary)
-                            Text(p.id + " · " + p.dept).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+        let midnight = cal.startOfDay(for:now)
+        let days = [-1,0,1].compactMap { cal.date(byAdding:.day,value:$0,to:midnight) }
+        var result: [Slot] = []
+        for day in days {
+            guard let i = roster.dates.firstIndex(of:day.vn("yyyy-MM-dd")) else { continue }
+            for p in rows {
+                let code = p.code(i).uppercased()
+                guard let hours = DutyCode.hours[code] else { continue }
+                let times = hours.split(separator:"–").compactMap { part -> Int? in
+                    let fields = part.split(separator:":").compactMap { Int($0) }
+                    return fields.count == 2 ? fields[0]*60 + fields[1] : nil
                 }
-            }.navigationTitle("Xem lịch của").navigationBarTitleDisplayMode(.inline)
-            .searchable(text:$search, prompt:"Tên, mã hoặc bộ phận")
-            .toolbar { Button("Đóng") { choosing = false } }
+                guard times.count == 2 else { continue }
+                let start = day.addingTimeInterval(Double(times[0]*60))
+                let end = day.addingTimeInterval(Double((times[1] + (times[1] <= times[0] ? 1440 : 0))*60))
+                if end > now && start <= now.addingTimeInterval(86400) {
+                    result.append(Slot(name:p.name.isEmpty ? p.id : p.name,code:code,start:start,end:end))
+                }
+            }
+        }
+        return result.sorted { $0.start < $1.start }
+    }
+    private func timing(_ list:[Slot]) -> String {
+        guard let item = list.first else { return "" }
+        if item.start > now { return item.start.vn("dd/MM HH:mm") }
+        return list.allSatisfy { $0.end == item.end } ? "đến " + item.end.vn("HH:mm") : "Nhiều ca"
+    }
+    private func line(_ title:String, _ list:[Slot], _ tint:Color, _ empty:String) -> some View {
+        DisclosureGroup {
+            ForEach(list.indices,id:\.self) { index in
+                let item = list[index]
+                HStack {
+                    Text(item.name)
+                    Spacer()
+                    Text(item.code + " · " + item.start.vn("HH:mm") + "–" + item.end.vn("HH:mm"))
+                        .monospacedDigit().foregroundStyle(.secondary)
+                }.font(.caption)
+            }
+            if list.isEmpty { Text(empty).font(.caption).foregroundStyle(.secondary) }
+        } label: {
+            VStack(alignment:.leading,spacing:3) {
+                HStack {
+                    Circle().fill(tint).frame(width:7,height:7)
+                    Text(title + " · " + String(list.count)).font(.subheadline.bold())
+                    Spacer()
+                    Text(timing(list)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Text(list.isEmpty ? empty : list.map { $0.name }.joined(separator:" · "))
+                    .font(.caption).lineLimit(1).foregroundStyle(.secondary)
+            }
         }
     }
     var body: some View {
-        let today = Date().vn("yyyy-MM-dd")
-        let dates = roster.dates
-        let current = dates.firstIndex(of:selected) ?? dates.firstIndex(of:today) ?? 0
-        let padding = offset(for:dates.first ?? "")
-        if dates.indices.contains(current) {
-            Section {
-                VStack(spacing:12) {
-                    HStack {
-                        Button { search = ""; choosing = true } label: {
-                            Label(person?.name ?? "Toàn đội", systemImage:"person.crop.circle")
-                            Image(systemName:"chevron.down").font(.caption)
-                        }.buttonStyle(.borderless)
-                        Spacer()
-                        if dates.contains(today) {
-                            Button("Hôm nay") { selected = today }.buttonStyle(.borderless)
-                        }
-                    }
-                    LazyVGrid(columns:columns, spacing:5) {
-                        ForEach(days, id:\.self) { day in
-                            Text(day).font(.caption.bold()).foregroundStyle(day == "CN" ? Color.red : Color.secondary)
-                        }
-                        ForEach((-padding)..<0, id:\.self) { _ in Color.clear.frame(height:1) }
-                        ForEach(Array(dates.enumerated()), id:\.element) { entry in
-                            dayCell(entry.offset, current:current, today:today)
-                        }
-                    }
-                    if person == nil {
-                        Text("Số người có ca theo giờ mỗi ngày").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        HStack(spacing:10) {
-                            Label("Sáng", systemImage:"circle.fill").foregroundStyle(.teal)
-                            Label("Tối", systemImage:"circle.fill").foregroundStyle(.indigo)
-                            Label("Nghỉ", systemImage:"circle.fill").foregroundStyle(.orange)
-                            Label("Khác", systemImage:"circle.fill").foregroundStyle(.blue)
-                        }.font(.caption2)
-                    }
-                }.listRowInsets(EdgeInsets(top:12, leading:8, bottom:12, trailing:8))
-                .sheet(isPresented:$choosing) { chooser }
-            }.modifier(SeasonalRows())
-            Section("Ngày " + dates[current].split(separator:"-").reversed().joined(separator:"/")) {
-                if let p = person {
-                    Text(DutyCode.detail(p.code(current))).font(.headline)
-                    Button("Xem toàn đội") { personKey = nil }
-                } else {
-                    ForEach(roster.employees, id:\.key) { p in
-                        Button { personKey = p.key } label: {
-                            HStack {
-                                VStack(alignment:.leading) {
-                                    Text(p.name).foregroundStyle(.primary)
-                                    Text(p.id + " · " + p.dept).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                let code = p.code(current)
-                                Text(code.isEmpty ? "–" : code).bold().padding(8)
-                                    .background(DutyCode.color(code).opacity(0.16), in:RoundedRectangle(cornerRadius:8))
-                            }
-                        }.buttonStyle(.plain)
-                    }
-                }
-            }.modifier(SeasonalRows())
-        }
+        let all = slots
+        let current = all.filter { $0.start <= now }.sorted { $0.end < $1.end }
+        let next = all.first { $0.start > now }?.start
+        let upcoming = all.filter { $0.start == (next ?? .distantFuture) }
+        line("Đang trực",current,.teal,"Không có ca trong dữ liệu đã tải")
+        line("Sắp vào ca",upcoming,.orange,"Không có giờ vào ca trong 24 giờ tới ở kỳ này")
     }
 }
-
 
 struct DutyTable: View {
     let roster: Roster
     @State private var query = ""
-    @ScaledMetric(relativeTo:.caption) private var height: CGFloat = 46
+    @ScaledMetric(relativeTo:.caption) private var height: CGFloat = 38
     @AppStorage("schedule.department") private var selection = ""
     @State private var job = ""
+    @State private var searching = false
     private let labels = ["DM":"Duty Manager","HDQ":"DSP HDQ","ASST":"DSP ASST HDQ","SGN":"DSP SGN","PQC":"DSP PQC"]
     private var departments: [String] {
         Array(Set(roster.employees.map { $0.dept })).sorted()
@@ -253,7 +198,8 @@ struct DutyTable: View {
         let rows = people
         let today = Date().vn("yyyy-MM-dd")
         Section {
-            Picker("Phòng ban / vị trí",selection:Binding(get:{ department },set:{ value in
+            HStack {
+                Picker("Phòng ban / vị trí",selection:Binding(get:{ department },set:{ value in
                 selection=value
                 job=""
                 query=""
@@ -261,15 +207,30 @@ struct DutyTable: View {
                 ForEach(departments,id:\.self) { d in
                     Text(labels[d] ?? d).tag(d)
                 }
-            }.pickerStyle(.menu)
+                }.pickerStyle(.menu).labelsHidden()
+                Spacer()
+                Button {
+                    searching.toggle()
+                    if !searching { query = "" }
+                } label: { Image(systemName:searching ? "xmark.circle" : "magnifyingglass").frame(width:44,height:44) }
+                    .buttonStyle(.borderless).accessibilityLabel(searching ? "Đóng tìm kiếm" : "Tìm nhân viên")
+            }
             if !jobs.isEmpty {
                 Picker("Chức vụ",selection:$job) {
                     Text("Tất cả").tag("")
                     ForEach(jobs,id:\.self) { title in Text(title).tag(title) }
                 }.pickerStyle(.menu)
             }
-            TextField("Tìm tên hoặc mã trong nhóm", text:$query)
-                .autocorrectionDisabled()
+            if searching {
+                TextField("Tìm tên hoặc mã trong nhóm", text:$query).autocorrectionDisabled()
+            }
+            if !rows.isEmpty {
+                TimelineView(.everyMinute) { tick in
+                    VStack(alignment:.leading,spacing:8) {
+                        ShiftSummary(roster:roster,rows:rows,now:tick.date)
+                    }
+                }
+            }
             if rows.isEmpty || roster.dates.isEmpty {
                 Text("Không có dữ liệu phù hợp").foregroundStyle(.secondary)
             } else {
@@ -288,10 +249,10 @@ struct DutyTable: View {
                                 ForEach(rows,id:\.key) { p in
                                     Text(p.name.isEmpty ? p.id : p.name)
                                         .fontWeight(.medium).lineLimit(3).minimumScaleFactor(0.7)
-                                        .frame(width:116,height:height,alignment:.leading)
+                                        .frame(width:104,height:height,alignment:.leading)
                                         .background(Color.secondary.opacity(0.065))
                                 }
-                            }.frame(width:116,alignment:.leading)
+                            }.frame(width:104,alignment:.leading)
                             ScrollView(.horizontal) {
                                 LazyHStack(alignment:.top,spacing:2) {
                                     ForEach(roster.dates.indices,id:\.self) { i in
@@ -300,7 +261,7 @@ struct DutyTable: View {
                                 }
                             }
                         }.font(.caption).monospacedDigit()
-                        Text("Vuốt ngang để xem ngày khác. Chỉnh sửa ca trên WorkHub PC.")
+                        Text("Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải. Sửa ca trên WorkHub PC.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.onAppear {
                         if let idx = roster.dates.firstIndex(of:today) { proxy.scrollTo(idx,anchor:.leading) }
