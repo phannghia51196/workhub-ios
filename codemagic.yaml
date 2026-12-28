@@ -1,0 +1,15 @@
+workflows:
+  workhub-ios:
+    name: WorkHub iOS IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 20
+    environment:
+      xcode: latest
+      node: 22
+    scripts:
+      - name: Test roster and crew logic
+        script: node iOS/Tests/test.cjs
+      - name: Build unsigned IPA for SideStore
+        script: bash iOS/build.sh iphoneos
+    artifacts:
+      - iOS/out/WorkHub-iOS.ipa
