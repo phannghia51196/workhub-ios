@@ -152,11 +152,11 @@ struct DutyTable: View {
     @State private var person:Person?
     let roster: Roster
     let wide:Bool
-    @State private var query = ""
+    @Binding var query:String
     @ScaledMetric(relativeTo:.caption) private var height: CGFloat = 38
     @AppStorage("schedule.department") private var selection = ""
-    @State private var job = ""
-    @State private var searching = false
+    @Binding var job:String
+    @Binding var searching:Bool
     private let labels = ["DM":"Duty Manager","HDQ":"DSP HDQ","ASST":"DSP ASST HDQ","SGN":"DSP SGN","PQC":"DSP PQC"]
     private var departments: [String] {
         Array(Set(roster.employees.map { $0.dept })).sorted()
@@ -180,7 +180,7 @@ struct DutyTable: View {
             return match && (query.isEmpty || text.localizedStandardContains(query))
         }
     }
-    private func column(_ i: Int, _ rows: [Person], _ today: String) -> some View {
+    private func column(_ i: Int, _ rows: [Person], _ today: String, rowHeight:CGFloat) -> some View {
         let date = roster.dates[i]
         let active = date == today
         let label = String(date.suffix(2)) + "/" + String(date.dropFirst(5).prefix(2))
@@ -192,7 +192,7 @@ struct DutyTable: View {
                 let code = p.code(i)
                 let value = Text(code.isEmpty ? "–" : code)
                     .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.6)
-                    .frame(width:54,height:height)
+                    .frame(width:54,height:rowHeight)
                     .background(DutyCode.color(code).opacity(code.isEmpty ? 0.04 : 0.18))
                     .accessibilityLabel(Text(p.name + ", " + date + ", " + DutyCode.detail(code)))
                 if hub.editable {
@@ -201,11 +201,57 @@ struct DutyTable: View {
             }
         }.overlay(Rectangle().stroke(active ? Color.teal : Color.clear)).id(i)
     }
+    private func grid(_ rows:[Person], _ today:String, rowHeight:CGFloat) -> some View {
+        HStack(alignment:.top,spacing:4) {
+            VStack(alignment:.leading,spacing:2) {
+                Text("Nhân viên").bold().frame(height:height)
+                ForEach(rows,id:\.key) { p in
+                    let label = Text(p.name.isEmpty ? p.id : p.name)
+                        .fontWeight(.medium).lineLimit(3).minimumScaleFactor(0.7)
+                        .frame(width:104,height:rowHeight,alignment:.leading)
+                        .background(Color.secondary.opacity(0.065))
+                    if hub.editable {
+                        Button { person = p } label: { label.contentShape(Rectangle()) }.buttonStyle(.plain)
+                    } else { label }
+                }
+            }.frame(width:104,alignment:.leading)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment:.top,spacing:2) {
+                    ForEach(roster.dates.indices,id:\.self) { i in
+                        column(i,rows,today,rowHeight:rowHeight)
+                    }
+                }
+            }
+        }.font(.caption).monospacedDigit()
+            .frame(height:height + CGFloat(rows.count) * (rowHeight + 2))
+    }
+    private func landscape(_ rows:[Person], _ today:String) -> some View {
+        GeometryReader { geo in
+            let count = CGFloat(max(1,rows.count))
+            let available = geo.size.height - height - 2 * count
+            let rowHeight = max(max(44, height), available / count)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    grid(rows,today,rowHeight:rowHeight)
+                }.scrollBounceBehavior(.basedOnSize,axes:.vertical)
+                .onAppear {
+                    if let idx = roster.dates.firstIndex(of:today) { proxy.scrollTo(idx,anchor:.leading) }
+                }
+            }
+        }
+    }
     var body: some View {
         let rows = people
         let today = Date().vn("yyyy-MM-dd")
-        Section {
-            if !wide {
+        Group {
+            if wide {
+                if rows.isEmpty || roster.dates.isEmpty {
+                    Text("Không có dữ liệu phù hợp")
+                } else {
+                    landscape(rows,today)
+                }
+            } else {
+            Section {
             HStack {
                 Picker("Phòng ban / vị trí",selection:Binding(get:{ department },set:{ value in
                 selection=value
@@ -239,13 +285,11 @@ struct DutyTable: View {
                     }
                 }
             }
-            }
             if rows.isEmpty || roster.dates.isEmpty {
                 Text("Không có dữ liệu phù hợp").foregroundStyle(.secondary)
             } else {
                 ScrollViewReader { proxy in
                     VStack(alignment:.leading,spacing:8) {
-                        if !wide {
                         HStack {
                             Label(String(rows.count) + (hub.editable ? " người · Chỉnh sửa" : " người · Chỉ xem"),systemImage:hub.editable ? "pencil" : "lock")
                             Spacer()
@@ -253,39 +297,18 @@ struct DutyTable: View {
                                 Button("Hôm nay") { proxy.scrollTo(idx,anchor:.leading) }.buttonStyle(.borderless)
                             }
                         }
-                        }
-                        HStack(alignment:.top,spacing:4) {
-                            VStack(alignment:.leading,spacing:2) {
-                                Text("Nhân viên").bold().frame(height:height)
-                                ForEach(rows,id:\.key) { p in
-                                    let label = Text(p.name.isEmpty ? p.id : p.name)
-                                        .fontWeight(.medium).lineLimit(3).minimumScaleFactor(0.7)
-                                        .frame(width:104,height:height,alignment:.leading)
-                                        .background(Color.secondary.opacity(0.065))
-                                    if hub.editable {
-                                        Button { person = p } label: { label.contentShape(Rectangle()) }.buttonStyle(.plain)
-                                    } else { label }
-                                }
-                            }.frame(width:104,alignment:.leading)
-                            ScrollView(.horizontal) {
-                                LazyHStack(alignment:.top,spacing:2) {
-                                    ForEach(roster.dates.indices,id:\.self) { i in
-                                        column(i,rows,today)
-                                    }
-                                }
-                            }
-                        }.font(.caption).monospacedDigit()
-                        if !wide {
-                            Text(hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        grid(rows,today,rowHeight:height)
+                        Text(hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }.onAppear {
                         if let idx = roster.dates.firstIndex(of:today) { proxy.scrollTo(idx,anchor:.leading) }
                     }
                 }
             }
         }.modifier(SeasonalRows())
-        .listRowInsets(wide ? EdgeInsets() : EdgeInsets(top:6,leading:12,bottom:6,trailing:12))
+        .listRowInsets(EdgeInsets(top:6,leading:12,bottom:6,trailing:12))
+            }
+        }
         .sheet(item:$cell) { ShiftEditor(cell:$0) }
         .sheet(item:$person) { PersonEditor(existing:$0) }
     }

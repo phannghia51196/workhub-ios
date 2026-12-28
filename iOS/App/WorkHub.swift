@@ -395,10 +395,26 @@ struct Schedule: View {
     @State private var importing = Date()
     @State private var leave = false
     @State private var offPeriod = DutyPeriod()
-    var body: some View {
-        NavigationStack {
+    @State private var query = ""
+    @State private var job = ""
+    @State private var searching = false
+    private func table(_ roster:Roster) -> some View {
+        DutyTable(roster:roster,wide:wide,query:$query,job:$job,searching:$searching).id(period.date)
+    }
+    private var wideActions: some View {
+        HStack(spacing:16) {
+            Label(hub.dirty ? "Chưa lưu" : "Lịch trực",systemImage:hub.dirty ? "pencil" : "calendar")
+                .font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            Button("Hủy thay đổi",role:.destructive) { cancelEdits = true }
+                .frame(minHeight:44)
+            Button { saving = true } label: { Label("Lưu lịch",systemImage:"checkmark") }
+                .buttonStyle(.borderedProminent).tint(.teal)
+        }.padding(.horizontal,12).background(.regularMaterial)
+        .disabled(!hub.dirty || !hub.editable)
+    }
+    private var portrait: some View {
             List {
-                if !wide {
                 Section {
                     HStack {
                         Button { showPeriod.toggle() } label: {
@@ -429,18 +445,30 @@ struct Schedule: View {
                             }.font(.subheadline).buttonStyle(.borderless).disabled(hub.busy)
                         } else { Text("Tệp cục bộ chỉ để xem. Chọn Lấy lịch để sửa bản trên GitHub.").font(.caption) }
                     }
-                }
                 if let r = hub.roster, r.month == period.month, r.year == period.year {
-                    DutyTable(roster:r,wide:wide).id(period.date)
+                    table(r)
                 } else if hub.busy {
                     ProgressView("Đang tải lịch…")
                 } else {
                     Text("Chọn Lấy lịch hoặc biểu tượng thư mục để mở bảng trực.").foregroundStyle(.secondary)
                 }
             }.listSectionSpacing(8).environment(\.defaultMinListRowHeight,40)
+    }
+    var body: some View {
+        NavigationStack {
+            Group {
+                if wide, let roster = hub.roster {
+                    VStack(spacing:0) {
+                        table(roster)
+                        if hub.admin && hub.rosterSHA != nil { wideActions }
+                    }
+                } else {
+                    portrait
+                }
+            }
+            .onChange(of:period) { _,_ in query = ""; job = ""; searching = false }
             .modifier(SeasonalScreen()).navigationTitle("Lịch trực").navigationBarTitleDisplayMode(.inline)
             .toolbar(wide ? .hidden : .visible,for:.navigationBar,.tabBar)
-            .listRowSpacing(wide ? 0 : 4)
             .toolbar {
                 ToolbarItem(placement:.topBarTrailing) {
                     if !hub.admin {
