@@ -334,8 +334,8 @@ actor Engine {
         rosterSHA = nil
         originalRoster = nil
     }
-    func fetchRoster(_ period: Date, token:String = "") async {
-        guard !busy, !dirty else { return }
+    func fetchRoster(_ period: Date, token:String) async -> Bool {
+        guard !busy, !dirty else { return false }
         busy = true
         defer { busy = false }
         do {
@@ -352,7 +352,13 @@ actor Engine {
             originalRoster = r
             roster = r
             message = "Đã tải lịch "+period.vn("MM/yyyy")
-        } catch { message = "Không tải được lịch. Kiểm tra kỳ, mạng và mã đọc kho trong mục chọn tháng." }
+            return true
+        } catch is DecodingError {
+            message = "Dữ liệu lịch không đúng định dạng cho kỳ "+period.vn("MM/yyyy")
+        } catch let error as URLError {
+            message = "Lỗi mạng khi kết nối GitHub ("+String(error.errorCode)+"). Kiểm tra Wi-Fi hoặc thử mạng di động."
+        } catch { message = error.localizedDescription }
+        return false
     }
     func clear() {
         guard !busy, !dirty else { message = "Hãy lưu hoặc hủy thay đổi trước."; return }

@@ -390,6 +390,8 @@ struct Schedule: View {
     @Environment(\.holidayDay) private var day
     @State private var showPeriod = false
     @State private var readKey = ""
+    @State private var showKey = false
+    @FocusState private var editingKey:Bool
     @EnvironmentObject var hub: Hub
     @State private var period = DutyPeriod()
     @State private var picking = false
@@ -424,7 +426,18 @@ struct Schedule: View {
                         Spacer()
                         Button("Lấy lịch") {
                             let date = period.date
-                            Task { await hub.fetchRoster(date,token:readKey.trimmingCharacters(in:.whitespacesAndNewlines)) }
+                            let key = RosterAccess.cleanKey(readKey)
+                            if key.isEmpty {
+                                showKey = true
+                                editingKey = true
+                                return
+                            }
+                            editingKey = false
+                            Task {
+                                let ok = await hub.fetchRoster(date, token:key)
+                                showKey = !ok
+                                if ok { showPeriod = false }
+                            }
                         }.disabled(hub.busy || hub.dirty)
                         Spacer()
                         Button("OFF") { leave = true }.fontWeight(.semibold).accessibilityLabel("Đăng ký OFF")
@@ -435,8 +448,13 @@ struct Schedule: View {
                     }.buttonStyle(.borderless).font(.subheadline)
                     if showPeriod && !hub.dirty {
                         PeriodPicker(value:$period, title:"Kỳ trực").disabled(hub.busy)
-                        SecureField("Mã đọc kho riêng · phannghia51196",text:$readKey)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    if !hub.dirty && (showKey || showPeriod || hub.roster == nil) {
+                        Label("Kho riêng · phannghia51196/workhub-data",systemImage:"lock.fill").font(.caption)
+                        SecureField("Dán mã GitHub rồi bấm Lấy lịch",text:$readKey)
+                            .focused($editingKey).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.done)
+                        Text("Cần quyền Contents đọc cho workhub-data. Mật khẩu admin không phải mã GitHub. Mã chỉ giữ trong phiên này.").font(.caption).foregroundStyle(.secondary)
                     }
                 }.modifier(SeasonalRows())
                     if hub.admin, let loaded = hub.roster, loaded.month == period.month, loaded.year == period.year {

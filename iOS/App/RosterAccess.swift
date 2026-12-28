@@ -36,8 +36,13 @@ struct RosterAccess {
     private let token:String
     private static let root = "https://api.github.com/repos/phannghia51196/workhub-data"
     static func path(_ period:Date) -> String { "data/" + period.vn("yyyy/MM") + ".json" }
+    static func cleanKey(_ input:String) -> String {
+        var key = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        if key.lowercased().hasPrefix("bearer ") { key = String(key.dropFirst(7)) }
+        return key.trimmingCharacters(in:.whitespacesAndNewlines)
+    }
     static func login(_ input:String) async throws -> RosterAccess {
-        let key = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        let key = cleanKey(input)
         guard !key.isEmpty else { throw Issue("Cần mã GitHub có quyền ghi kho lịch.") }
         let account = RosterAccess(token:key)
         let data = try await account.request("")
@@ -47,6 +52,7 @@ struct RosterAccess {
         }
         return account
     }
+    private enum Missing: Error { case file }
     private func request(_ path:String, body:Data? = nil) async throws -> Data {
         var req = URLRequest(url:URL(string:Self.root+path)!,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:25)
         if !token.isEmpty { req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization") }
@@ -59,15 +65,31 @@ struct RosterAccess {
         let (data,res) = try await URLSession.ephemeralRoster.data(for:req)
         switch (res as? HTTPURLResponse)?.statusCode ?? 0 {
         case 200,201: return data
-        case 401,403: throw Issue("GitHub từ chối. Kiểm tra mã và quyền Contents của kho lịch.")
+        case 401: throw Issue("GitHub không nhận mã (401). Kiểm tra mã đã dán hoặc tạo mã mới nếu đã hết hạn.")
+        case 403,429:
+            if (res as? HTTPURLResponse)?.value(forHTTPHeaderField:"X-RateLimit-Remaining") == "0" {
+                throw Issue("Đã hết lượt truy cập GitHub. Vui lòng thử lại sau.")
+            }
+            throw Issue("GitHub từ chối (403). Kiểm tra quyền Contents của mã cho phannghia51196/workhub-data.")
         case 409,422: throw Issue("Lịch có thể đã đổi trên GitHub. Bản sửa vẫn còn trên máy. Hãy đối chiếu trước khi tải lại.")
-        case 404: throw Issue("Không tìm thấy lịch hoặc thiếu quyền đọc.")
+        case 404 where body == nil && path.hasSuffix(".json?ref=main"): throw Missing.file
+        case 404: throw Issue("Không tìm thấy kho phannghia51196/workhub-data hoặc mã chưa có quyền truy cập (404).")
         default: throw Issue("Không kết nối được kho lịch.")
         }
     }
     static func read(_ period:Date, token:String) async throws -> (Data,String) {
         struct File:Decodable { let content,sha:String }
-        let data = try await RosterAccess(token:token).request("/contents/"+path(period)+"?ref=main")
+        let key = cleanKey(token)
+        guard !key.isEmpty else { throw Issue("Nhập mã GitHub có quyền đọc kho riêng trước khi tải lịch.") }
+        guard !key.contains(where: { $0.isWhitespace }) else { throw Issue("Mã có khoảng trắng. Hãy dán lại toàn bộ mã GitHub.") }
+        let account = RosterAccess(token:key)
+        let data:Data
+        do {
+            data = try await account.request("/contents/"+path(period)+"?ref=main")
+        } catch Missing.file {
+            _ = try await account.request("/contents/data?ref=main")
+            throw Issue("Kho có thể đọc được nhưng chưa có tệp "+path(period)+". Hãy chọn kỳ khác.")
+        }
         let file = try JSONDecoder().decode(File.self,from:data)
         guard let bytes = Data(base64Encoded:file.content,options:.ignoreUnknownCharacters) else { throw Issue("Sai dữ liệu lịch.") }
         return (bytes,file.sha)
