@@ -24,6 +24,9 @@ extension View {
 @main struct WorkHubApp: App {
     init() { UNUserNotificationCenter.current().delegate = BRFPresenter.shared }
     @StateObject private var hub = Hub()
+    @StateObject private var updates = WorkHubUpdates()
+    @AppStorage("updates.auto") private var autoCheck = false
+    @AppStorage("updates.sideStore") private var handoff = false
     @Environment(\.scenePhase) private var phase
     @AppStorage("palette") private var palette = 0
     @State private var day = Festival.today
@@ -51,6 +54,15 @@ extension View {
                 }
                 if hub.busy { ProgressView("Đang đọc dữ liệu…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)) }
                 if phase != .active { SeasonalSurface().overlay(Image(systemName:"airplane").font(.largeTitle)) }
+            }
+            .environmentObject(updates)
+            .task(id:"\(phase)-\(hub.locked)-\(autoCheck)-\(handoff)") {
+                guard phase == .active, !hub.locked, autoCheck else { return }
+                await updates.check()
+                guard !Task.isCancelled, autoCheck, handoff, !hub.locked, !hub.busy,
+                      phase == .active, let latest = updates.available,
+                      UserDefaults.standard.string(forKey:"updates.sent") != latest else { return }
+                await updates.install(latest)
             }
             .environmentObject(hub).environment(\.holidayDay,day).tint(holiday?.tint ?? accent)
             .onReceive(Timer.publish(every:15,on:.main,in:.common).autoconnect()) { _ in if phase == .active { day = Festival.today } }
@@ -480,31 +492,54 @@ struct Preferences: View {
 
 
 private struct UpdateSettings: View {
-    private let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
-    private let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
-    private let site = URL(string:"https://workhub-iphone.feycob64.chatgpt.site/")!
+    @EnvironmentObject private var updates: WorkHubUpdates
     @AppStorage("updates.auto") private var automatic = false
-    @State private var checking = false
-    @State private var status = ""
-    @State private var available: String?
+    @AppStorage("updates.sideStore") private var handoff = false
     var body: some View {
         Section {
-            LabeledContent("WorkHub",value:version + " (" + build + ")")
-            Toggle("Tự kiểm tra khi mở Cài đặt",isOn:$automatic)
-            Button(checking ? "Đang kiểm tra…" : "Kiểm tra cập nhật") {
-                Task { await check() }
-            }.disabled(checking)
-            if let latest = available {
-                Link("Tải WorkHub " + latest + " · IPA",destination:site.appendingPathComponent("WorkHub-iOS-" + latest + ".ipa"))
+            LabeledContent("WorkHub",value:updates.version + " (" + updates.build + ")")
+            Toggle("Kiểm tra khi mở WorkHub",isOn:$automatic)
+            if automatic {
+                Toggle("Tự mở SideStore khi có bản mới",isOn:$handoff)
             }
-            if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+            Button(updates.checking ? "Đang kiểm tra…" : "Kiểm tra cập nhật") {
+                Task { await updates.check() }
+            }.disabled(updates.checking)
+            if let latest = updates.available {
+                Button("Cài " + latest + " qua SideStore") { Task { await updates.install(latest) } }
+                Link("Tải IPA cho iLoader",destination:updates.download(latest))
+            }
+            if !updates.status.isEmpty { Text(updates.status).font(.caption).foregroundStyle(.secondary) }
         } header: {
             Text("Phiên bản và cập nhật")
         } footer: {
-            Text("Cài đè IPA bằng SideStore với cùng tài khoản Apple. Giữ ứng dụng cũ trên máy. Tự kiểm tra chỉ tìm bản mới trên trang tải WorkHub.")
-        }.modifier(SeasonalRows()).task(id:automatic) { if automatic { await check() } }
+            Text("Kiểm tra trang tải WorkHub. SideStore tải và ký IPA, có thể yêu cầu xác nhận. Dùng cùng tài khoản Apple và giữ ứng dụng cũ.")
+        }.modifier(SeasonalRows())
     }
-    @MainActor private func check() async {
+}
+
+@MainActor private final class WorkHubUpdates: ObservableObject {
+    let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
+    let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
+    private let site = URL(string:"https://workhub-iphone.feycob64.chatgpt.site/")!
+    @Published var checking = false
+    @Published var status = ""
+    @Published var available: String?
+    func download(_ latest:String) -> URL {
+        site.appendingPathComponent("WorkHub-iOS-" + latest + ".ipa")
+    }
+    func install(_ latest:String) async {
+        guard latest == available, UIApplication.shared.applicationState == .active else { return }
+        var link = URLComponents()
+        link.scheme = "sidestore"
+        link.host = "install"
+        link.queryItems = [URLQueryItem(name:"url",value:download(latest).absoluteString)]
+        guard let url = link.url else { return }
+        UserDefaults.standard.set(latest,forKey:"updates.sent")
+        let opened = await UIApplication.shared.open(url,options:[:])
+        status = opened ? "Đã gửi yêu cầu sang SideStore. Kiểm tra kết quả cài đặt trong SideStore." : "Không mở được SideStore. Hãy cài SideStore hoặc dùng iLoader."
+    }
+    func check() async {
         guard !checking else { return }
         checking = true
         defer { checking = false }
@@ -525,6 +560,7 @@ private struct UpdateSettings: View {
                 status = "Trang tải chưa có tệp IPA ghi rõ phiên bản."
                 return
             }
+            try Task.checkCancellation()
             if latest.compare(version,options:.numeric) == .orderedDescending { available = latest }
             else { status = "Chưa có bản IPA mới hơn trên trang tải." }
         } catch {
