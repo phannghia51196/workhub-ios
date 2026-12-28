@@ -6,6 +6,11 @@ assert.equal(JSON.parse(ctx.demoCrew(now)).count,7)
 for(const mode of ['CP','CM','ALL']){
  const rows=JSON.parse(ctx.flightsJSON(mode,'PQC',now))
  assert.equal(rows.find(f=>f.number==='450').route.at(-1).number,'511')
+ for(const f of rows){
+  if(!f.brief){assert.equal(f.chain,null);continue}
+  assert.equal(f.chain[0],f.id)
+  assert(f.chain.every(id=>rows.some(x=>x.id===id)))
+ }
  assert(rows.some(f=>f.number==='1244' && f.waiting))
 }
 ctx.signal('reg/VN-A286',JSON.stringify({ac:[{r:'VN-A286',flight:'SPQ511',alt_baro:23000,seen:0}]}),now)

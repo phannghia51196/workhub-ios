@@ -11,6 +11,7 @@ struct PilotDuty: Codable, Identifiable {
     let id, cpID, foID, cp, fo: String
 }
 struct Flight: Codable, Identifiable {
+    let chain: [String]?
     let duty: PilotDuty?
     let id, number, reg, from, to, status, kind, detail, query, target: String
     let estimate, waiting, eligible, live: Bool

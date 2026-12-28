@@ -183,7 +183,10 @@ struct Dashboard: View {
     @Environment(\.holidayDay) private var day
     private var festival: Festival? { Festival.active(day) }
     @EnvironmentObject var hub: Hub
-    var next: Flight? { hub.flights.first { $0.brief != nil && $0.start>Date() } }
+    private var briefings: [Flight] {
+        hub.flights.filter { $0.brief != nil }.sorted { ($0.brief ?? $0.start) < ($1.brief ?? $1.start) }
+    }
+    private var next: Flight? { briefings.first { $0.start > Date() } }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -203,7 +206,7 @@ struct Dashboard: View {
                         .padding(.horizontal,-16).padding(.top,-16).padding(.bottom,festival == nil ? 0 : -42)
                     if hub.sheet != nil { QuickBoard() }
                     if let f=next {
-                        NavigationLink { FlightInfo(id:f.id) } label:{ FlightHero(flight:f,demo:hub.demo) }.buttonStyle(.plain)
+                        NavigationLink { BriefingLegs(first:f) } label:{ FlightHero(flight:f,demo:hub.demo) }.buttonStyle(.plain)
                     } else if hub.sheet == nil {
                         FlightHero(flight:nil,demo:false)
                     } else {
@@ -224,17 +227,36 @@ struct Dashboard: View {
                             if !hub.network.isEmpty { Text(hub.network).font(.caption2).foregroundStyle(.secondary) }
                         }.panel()
                         HStack {
-                            Text("Sắp khởi hành").font(.headline)
+                            Text("Chặng đầu · BRF (\(briefings.count))").font(.headline)
                             Spacer()
                             Button("Tất cả") { hub.showWaiting=false;hub.tab=1 }.font(.subheadline)
                         }
-                        ForEach(hub.flights.filter{$0.start>Date()}.prefix(4)) { FlightCell(f:$0) }
+                        ForEach(briefings) { f in
+                            NavigationLink { BriefingLegs(first:f) } label: {
+                                VStack(alignment:.leading,spacing:6) {
+                                    HStack {
+                                        Text("9G" + f.number).font(.headline)
+                                        Spacer()
+                                        if let time = f.brief {
+                                            Text("BRF " + time.vn("dd/MM · HH:mm")).font(.subheadline.bold()).foregroundStyle(.teal)
+                                        }
+                                        Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    HStack {
+                                        Text(f.from + " → " + f.to)
+                                        Spacer()
+                                        Text("STD " + f.start.vn("HH:mm"))
+                                        Text(String(f.chain?.count ?? 1) + " chặng")
+                                    }.font(.caption).foregroundStyle(.secondary)
+                                }.monospacedDigit().panel()
+                            }.buttonStyle(.plain)
+                        }
                     } else {
                         ImportButton().buttonStyle(.borderedProminent)
                         Button("Xem dữ liệu minh họa") { Task { await hub.load(nil) } }.frame(maxWidth:.infinity)
                         VStack(alignment:.leading,spacing:12) {
                             Label("Excel và CSV",systemImage:"doc.text").font(.headline)
-                            Text("Trong Outlook, lưu tệp đính kèm vào Tệp rồi mở tại đây. WorkHub chọn giờ Local khi có hai bộ giờ và luôn giữ cột DATE đầu tiên.")
+                            Text("Trong Outlook, lưu tệp đính kèm vào Tệp rồi mở tại đây. WorkHub chọn giờ Local khi có hai bộ giờ và ngày Loc Bs tương ứng.")
                             Text("Tệp được xử lý trên iPhone.").foregroundStyle(.secondary)
                         }.font(.subheadline).panel()
                     }
@@ -243,6 +265,30 @@ struct Dashboard: View {
         }
     }
 }
+private struct BriefingLegs: View {
+    @EnvironmentObject var hub: Hub
+    let first: Flight
+    private var groups: [FlightGroup] {
+        let index = Dictionary(uniqueKeysWithValues: hub.flights.map { ($0.id, $0) })
+        let ids = index[first.id]?.chain ?? [first.id]
+        return FlightGroup.make(ids.compactMap { index[$0] }, paired: hub.role == "CP")
+    }
+    var body: some View {
+        ScrollView {
+            VStack(spacing:12) {
+                ForEach(groups) { group in
+                    if let duty = group.legs.first?.duty {
+                        PilotCard(duty:duty, legs:group.legs)
+                    } else {
+                        ForEach(group.legs) { FlightCell(f:$0) }
+                    }
+                }
+            }.padding(16)
+        }.modifier(SeasonalScreen()).navigationTitle("Các chặng · 9G" + first.number)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct FlightCell: View {
     @Environment(\.dynamicTypeSize) private var textSize
     let f: Flight
