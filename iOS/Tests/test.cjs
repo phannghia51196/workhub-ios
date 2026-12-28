@@ -1,0 +1,103 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert').strict
+const ctx=vm.createContext({})
+for(const f of ['xlsx.full.min','Engine','Bridge'])vm.runInContext(fs.readFileSync(__dirname+'/../Resources/'+f+'.js','utf8'),ctx)
+const now=Date.UTC(2026,11,26,12,5)
+assert.equal(JSON.parse(ctx.demoCrew(now)).count,7)
+for(const mode of ['CP','CM','ALL']){
+ const rows=JSON.parse(ctx.flightsJSON(mode,'PQC',now))
+ assert.equal(rows.find(f=>f.number==='450').route.at(-1).number,'511')
+ assert(rows.some(f=>f.number==='1244' && f.waiting))
+}
+ctx.signal('reg/VN-A286',JSON.stringify({ac:[{r:'VN-A286',flight:'SPQ511',alt_baro:23000,seen:0}]}),now)
+assert.equal(JSON.parse(ctx.flightsJSON('CP','PQC',now)).find(f=>f.number==='450').detail,'Đang bay đến PQC')
+for(const file of process.argv.slice(2)){
+ const info=JSON.parse(ctx.loadCrew(fs.readFileSync(file).toString('base64')))
+ const rows=JSON.parse(ctx.flightsJSON('CP','PQC',now))
+ console.log(info.count, rows.length)
+ if(info.count===134)assert.equal(rows.find(f=>f.number==='450').route.at(-1).number,'511')
+}
+const X=ctx.XLSX,w=X.utils.book_new()
+X.utils.book_append_sheet(w,X.utils.aoa_to_sheet([['Vị trí','Mã NV','Họ tên',26,27,28,29,30,31,1],['PQC','1234','DEMO','M','E','OFF']]),'Roster')
+assert.equal(JSON.parse(ctx.loadRoster(X.write(w,{type:'base64',bookType:'xlsx'}),2026,9)).employees[0].shifts[1],'E')
+console.log('OK')
+for (const [year,month] of [[2027,1],[2027,2],[2027,3],[2028,3],[2027,5]]) {
+ const dates=[]
+ for(let t=Date.UTC(year,month-2,26);t<Date.UTC(year,month-1,26);t+=86400000)
+  dates.push(new Date(t).toISOString().slice(0,10))
+ const codes=dates.map((_,i)=>['M','E','OFF','HC'][i%4])
+ const book=X.utils.book_new()
+ X.utils.book_append_sheet(book,X.utils.aoa_to_sheet([
+  ['Vị trí','Mã NV','Họ tên',...dates.map(d=>Number(d.slice(-2)))],
+  ['PQC','1234','DEMO',...codes]
+ ]),'Roster')
+ const r=JSON.parse(ctx.loadRoster(X.write(book,{type:'base64',bookType:'xlsx'}),year,month))
+ assert.deepEqual(r.dates,dates)
+ assert.deepEqual(r.employees[0].shifts,codes)
+}
+console.log('Roster periods OK')
+function crewRows(legs,mode='CP'){
+ const book=X.utils.book_new()
+ const rows=[['DATE','FLT','REG','DEP','ARR','STD','STA','CREW']]
+ for(const [no,from,to,start,end,cp,fo,day='2026-12-26',tail='VN-A100'] of legs){
+  const row=[day,no,tail,from,to,start,end]
+  if(cp)rows.push([...row,'AN (CP+) '+cp])
+  if(fo)rows.push([...row,'BINH (FO) '+fo])
+ }
+ X.utils.book_append_sheet(book,X.utils.aoa_to_sheet(rows),'Crew')
+ ctx.loadCrew(X.write(book,{type:'base64',bookType:'xlsx'}))
+ return JSON.parse(ctx.flightsJSON(mode,'PQC',now))
+}
+const first=['101','PQC','HAN','01:00','03:00','1001','2001']
+const back=['102','HAN','PQC','04:00','06:00','1001','2001']
+const other=['401','PQC','DAD','02:00','03:30','1002','2002']
+const list=crewRows([back,other,first,first])
+assert.equal(list.length,3)
+assert.deepEqual(list[0].crew,['CP+  AN  1001','FO  BINH  2001'])
+assert.equal(list[0].duty.id,list[2].duty.id)
+assert.notEqual(list[0].duty.id,list[1].duty.id)
+assert(list[0].brief && !list[2].brief)
+for(const change of [{6:'2003'},{2:'SGN',1:'DAD'},{3:'02:00'},{3:'10:00',4:'12:00'},{7:'2026-12-27'}]){
+ const changed=Object.assign([...back],change)
+ const pair=crewRows([first,changed],'CP')
+ if(pair.length===2)assert.notEqual(pair[0].duty.id,pair[1].duty.id)
+ else assert(change[7]||change[3]==='10:00')
+}
+assert.equal(crewRows([[...first.slice(0,6),null]])[0].duty,null)
+assert.equal(crewRows([first,back],'ALL')[0].duty,null)
+const overnight=crewRows([['701','PQC','HAN','21:00','23:00','1001','2001'],['702','HAN','PQC','00:30','02:30','1001','2001','2026-12-27','VN-A102']])
+assert.equal(overnight[0].duty.id,overnight[1].duty.id)
+console.log('Crew grouping OK')
+function singleCrewCell(text){
+ const workbook=X.utils.book_new()
+ X.utils.book_append_sheet(workbook,X.utils.aoa_to_sheet([
+  ['DATE','FLT','REG','DEP','ARR','STD','STA','CREW'],
+  [...['2026-12-26','101','VN-A100','PQC','HAN','01:00','03:00'],text]
+ ]),'Demo')
+ ctx.loadCrew(X.write(workbook,{type:'base64',bookType:'xlsx'}))
+ return JSON.parse(ctx.flightsJSON('CP','PQC',now))[0]
+}
+assert.equal(singleCrewCell('AN (CP+) 1001; BINH (FO,DHC) 2001').duty,null)
+const cell=singleCrewCell('AN (CP+) 1001; BINH (FO) 2001; NAM (FO,DHC) 2002')
+assert.equal(cell.duty.fo,'BINH')
+assert.equal(cell.duty.cpID,'1001')
+assert.equal(singleCrewCell('AN (CP) 1001; BINH (FO) 2001; NAM (FO) 2002').duty,null)
+const days=crewRows([first,Object.assign([...first],{7:'2026-12-27'})])
+assert.equal(days.length,2)
+assert.notEqual(days[0].duty.id,days[1].duty.id)
+console.log('DHC, ambiguous crew and repeated flight numbers OK')
+// UTC and base-local dates can cross midnight. This workbook contains only test data.
+const clocks=X.utils.book_new()
+X.utils.book_append_sheet(clocks,X.utils.aoa_to_sheet([
+ ['Times in UTC'],
+ ['DATE','FLT','REG','DEP','ARR','STD','STA','DATE','STD','STA','CREW'],
+ [null,null,null,null,null,null,null,'Loc Bs','Loc Bs','Loc Bs','name'],
+ ['2026-12-28','450','TEST01','PQC','ICN','19:40','00:55','2026-12-29','02:40','07:55','DEMO (CP+) 1234'],
+ ['2026-12-28','1202','TEST02','PQC','HAN','01:20','03:25','2026-12-28','08:20','10:25','DEMO (CP+) 5678']
+]),'Times')
+assert.equal(JSON.parse(ctx.loadCrew(X.write(clocks,{type:'base64',bookType:'xlsx'}))).removed,3)
+const timed=JSON.parse(ctx.flightsJSON('CP','PQC',now))
+assert.deepEqual(timed.map(x=>x.number),['1202','450'])
+assert.equal(timed[1].start,Date.UTC(2026,11,28,19,40))
+assert.equal(timed[1].brief,Date.UTC(2026,11,28,18,0))
+assert.equal(timed[1].end,Date.UTC(2026,11,29,0,55))
+console.log('Local base date rollover OK')
