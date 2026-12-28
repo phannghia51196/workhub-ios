@@ -530,7 +530,7 @@ struct Schedule: View {
             .sheet(isPresented:$saving) { SaveRosterForm(period:period.date) }
             .sheet(isPresented:$leave) {
                 NavigationStack {
-                    List { LeaveActions(period:$offPeriod) }
+                    List { ShiftPortal(admin:hub.admin); if hub.admin { LeaveActions(period:$offPeriod) } }
                         .navigationTitle("Đăng ký OFF").navigationBarTitleDisplayMode(.inline)
                         .toolbar { Button("Đóng") { leave = false } }
                 }
@@ -566,6 +566,7 @@ struct Preferences: View {
                         if hub.dirty { Text("Lưu hoặc hủy thay đổi trước khi đăng xuất.").font(.caption) }
                     }
                 }.modifier(SeasonalRows())
+                ShiftPortal(admin:hub.admin)
                 if hub.admin { GitHubKeySettings() }
                 Section("Thông báo BRF") {
                     Toggle("Tự động nhắc trước BRF",isOn:Binding(get:{ hub.automatic },set:{ value in
@@ -692,5 +693,34 @@ private struct UpdateSettings: View {
         } catch {
             if !Task.isCancelled { status = "Không kiểm tra được phiên bản. Hãy thử lại khi có mạng." }
         }
+    }
+}
+
+private struct ShiftPortal: View {
+    let admin: Bool
+    @AppStorage("workhubPortal") private var address = ""
+    @State private var editing = false
+    private var endpoint: URL? {
+        guard let url = URL(string:address.trimmingCharacters(in:.whitespacesAndNewlines)),
+              url.scheme=="https", url.host?.contains(".")==true,
+              url.user==nil, url.password==nil, url.port==nil, url.query==nil,
+              url.fragment==nil, ["","/"].contains(url.path) else { return nil }
+        return url
+    }
+    var body: some View {
+        Section {
+            if let url = endpoint {
+                Link(destination:url) {
+                    Label(admin ? "Yêu cầu và tài khoản con" : "Lịch trực · OFF · Đổi ca",systemImage:"calendar.badge.clock")
+                }
+                Button(editing ? "Xong" : "Đổi địa chỉ") { editing.toggle() }
+            }
+            if editing || endpoint == nil {
+                TextField("https://…",text:$address)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            }
+        } header: { Text("Cổng ca trực") }
+          footer: { Text("Chỉ dùng địa chỉ do quản trị viên cung cấp. Đăng nhập trong trình duyệt bằng tài khoản ca trực, không nhập mã GitHub.") }
+          .modifier(SeasonalRows())
     }
 }

@@ -1,34 +1,42 @@
 import SwiftUI
 import Security
 
-enum AdminPassword {
-    private static var query: [String: Any] {
-        [kSecClass as String:kSecClassGenericPassword,
-         kSecAttrService as String:"WorkHub.DutyAdmin.v1", kSecAttrAccount as String:"admin"]
-    }
-    static func verify(_ password:String) throws -> Bool {
-        var q = query
-        q[kSecReturnData as String] = true
-        var item: CFTypeRef?
-        let result = SecItemCopyMatching(q as CFDictionary,&item)
-        let initial = result == errSecItemNotFound
-        guard initial || result == errSecSuccess else { throw Issue("Không đọc được Keychain.") }
-        let expected = initial ? Data("admin".utf8) : (item as? Data)
-        guard !password.isEmpty, let expected, expected == Data(password.utf8) else {
-            throw Issue("Sai tài khoản hoặc mật khẩu.")
+import CommonCrypto
+
+private struct SharedAdmin:Codable {
+    let account:String
+    let scheme:String
+    let rounds:Int
+    let salt:Data
+    let verifier:Data
+
+    static func derive(_ password:String,_ salt:Data) throws -> Data {
+        var result = [UInt8](repeating:0,count:32)
+        let bytes = [UInt8](salt)
+        let rc = password.withCString { text in
+            CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),text,password.utf8.count,bytes,bytes.count,
+                                  CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),600000,&result,32)
         }
-        return initial
+        guard rc == kCCSuccess else { throw Issue("Không xác minh được mật khẩu.") }
+        return Data(result)
     }
-    static func change(_ current:String, _ new:String, _ repeatValue:String) throws {
-        let initial = try verify(current)
-        guard new.trimmingCharacters(in:.whitespacesAndNewlines).count >= 10, new != current, new == repeatValue else {
-            throw Issue("Dùng ít nhất 10 ký tự, khác mật khẩu cũ và nhập lại trùng khớp.")
-        }
-        let values:[String:Any] = [kSecValueData as String:Data(new.utf8),
-            kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
-        let result = initial ? SecItemAdd(query.merging(values) { _,v in v } as CFDictionary,nil)
-                             : SecItemUpdate(query as CFDictionary,values as CFDictionary)
-        guard result == errSecSuccess else { throw Issue("Không lưu được mật khẩu vào Keychain.") }
+
+    static func make(_ password:String) throws -> SharedAdmin {
+        guard password.trimmingCharacters(in:.whitespacesAndNewlines).unicodeScalars.count >= 12,
+              password.utf8.count <= 256 else { throw Issue("Mật khẩu cần ít nhất 12 ký tự và tối đa 256 byte.") }
+        var salt = [UInt8](repeating:0,count:32)
+        guard SecRandomCopyBytes(kSecRandomDefault,32,&salt) == errSecSuccess else { throw Issue("Không tạo được mật khẩu.") }
+        return SharedAdmin(account:"admin",scheme:"pbkdf2-sha256-v1",rounds:600000,salt:Data(salt),
+                           verifier:try derive(password,Data(salt)))
+    }
+
+    func verify(_ password:String) throws {
+        guard account == "admin", scheme == "pbkdf2-sha256-v1", rounds == 600000, salt.count == 32,
+              verifier.count == 32 else { throw Issue("Tệp tài khoản không đúng định dạng.") }
+        let candidate = try Self.derive(password,salt)
+        var diff:UInt8 = 0
+        for (a,b) in zip(verifier,candidate) { diff |= a ^ b }
+        guard diff == 0 else { throw Issue("Mật khẩu admin không đúng.") }
     }
 }
 
@@ -79,8 +87,10 @@ struct RosterAccess {
         guard !key.isEmpty else { throw Issue("Cần mã GitHub có quyền ghi kho lịch.") }
         let account = RosterAccess(token:key)
         let data = try await account.request("")
-        struct Repo:Decodable { struct Rights:Decodable { let push:Bool }; let permissions:Rights? }
-        guard try JSONDecoder().decode(Repo.self,from:data).permissions?.push == true else {
+        struct Repo:Decodable { struct Rights:Decodable { let push:Bool }; let permissions:Rights?; let `private`:Bool }
+        let repo = try JSONDecoder().decode(Repo.self,from:data)
+        guard repo.private else { throw Issue("Chỉ dùng tài khoản chung khi workhub-data là kho riêng tư.") }
+        guard repo.permissions?.push == true else {
             throw Issue("Tài khoản GitHub chưa có quyền ghi phannghia51196/workhub-data.")
         }
         return account
@@ -108,6 +118,33 @@ struct RosterAccess {
         case 404 where body == nil && path.hasSuffix(".json?ref=main"): throw Missing.file
         case 404: throw Issue("Không tìm thấy kho phannghia51196/workhub-data hoặc mã chưa có quyền truy cập (404).")
         default: throw Issue("Không kết nối được kho lịch.")
+        }
+    }
+    func authenticate(_ current:String, new:String?) async throws {
+        struct File:Decodable { let content,sha:String }
+        let path = "/contents/auth/admin.json"
+        var sha:String?
+        do {
+            let data = try await request(path+"?ref=main")
+            let file = try JSONDecoder().decode(File.self,from:data)
+            guard let bytes = Data(base64Encoded:file.content,options:.ignoreUnknownCharacters) else { throw Issue("Không đọc được tài khoản.") }
+            try JSONDecoder().decode(SharedAdmin.self,from:bytes).verify(current)
+            sha = file.sha
+        } catch Missing.file {
+            _ = try await request("/contents/data?ref=main")
+            guard new != nil, current.isEmpty else {
+                throw Issue("Chưa có tài khoản chung. Chọn Tạo mật khẩu và để trống mật khẩu hiện tại.")
+            }
+        }
+        guard let next = new else { return }
+        let record = try SharedAdmin.make(next)
+        let encoded = try JSONEncoder().encode(record).base64EncodedString()
+        var body = ["branch":"main","message":"WorkHub: update shared admin credentials","content":encoded]
+        if let sha { body["sha"] = sha }
+        do {
+            _ = try await request(path,body:JSONEncoder().encode(body))
+        } catch {
+            throw Issue("Không xác nhận được thay đổi mật khẩu. Thử đăng nhập lại và kiểm tra quyền ghi GitHub.")
         }
     }
     static func read(_ period:Date, token:String) async throws -> (Data,String) {
@@ -190,69 +227,81 @@ struct AdminForm: View {
     @EnvironmentObject private var hub:Hub
     @Environment(\.dismiss) private var dismiss
     let changing:Bool
-    @State private var name = "admin"
+    @State private var setup = false
     @State private var password = ""
     @State private var fresh = ""
     @State private var again = ""
-    @State private var errorText = ""
+    @State private var token = ""
+    @State private var stored = false
     @State private var waiting = false
-    @State private var verified = false
-    private var reset:Bool { changing || verified }
-    var body: some View {
+    @State private var problem = ""
+    private var change:Bool { changing || setup }
+    var body:some View {
         NavigationStack {
             Form {
                 Section {
-                    VStack(spacing:8) {
-                        Image(systemName:reset ? "key.fill" : "person.crop.circle.badge.checkmark")
-                            .font(.largeTitle).foregroundStyle(.teal)
-                        Text(reset ? "Đổi mật khẩu admin" : "Quản trị lịch trực").font(.title2.bold())
-                        Text(reset ? "Mật khẩu chỉ áp dụng trên iPhone này." : "WorkHub · Điều phối ca trực")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }.frame(maxWidth:.infinity).padding(.vertical,12)
-                }.listRowBackground(Color.clear)
+                    Label("admin",systemImage:"person.crop.circle.badge.checkmark")
+                        .font(.title2.bold()).foregroundStyle(.teal)
+                    Text("Tài khoản chung cho PC và iPhone").foregroundStyle(.secondary).font(.subheadline)
+                }.modifier(SeasonalRows())
                 Section {
-                    if !reset {
-                        TextField("Tài khoản",text:$name).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    }
-                    if !verified {
-                        SecureField(reset ? "Mật khẩu hiện tại" : "Mật khẩu",text:$password).textContentType(.password)
-                    }
-                    if reset {
-                        SecureField("Mật khẩu mới · ít nhất 10 ký tự",text:$fresh).textContentType(.newPassword)
-                        SecureField("Nhập lại mật khẩu",text:$again).textContentType(.newPassword)
-
+                    SecureField(change ? "Mật khẩu hiện tại" : "Mật khẩu admin",text:$password).textContentType(.password)
+                    if change {
+                        SecureField("Mật khẩu mới · ít nhất 12 ký tự",text:$fresh).textContentType(.newPassword)
+                        SecureField("Nhập lại mật khẩu mới",text:$again).textContentType(.newPassword)
                     }
                 } footer: {
-                    if !reset { Text("Đăng nhập để chỉnh bản nháp. Khi lưu, GitHub sẽ xác minh quyền ghi riêng.") }
-                }.modifier(SeasonalRows())
-                if !errorText.isEmpty { Text(errorText).foregroundStyle(.red).font(.subheadline) }
+                    if change { Text("Chỉ để trống mật khẩu hiện tại khi tạo lần đầu. Mật khẩu mới áp dụng từ lần đăng nhập tiếp theo trên cả hai thiết bị.") }
+                }
+                Section {
+                    SecureField(stored ? "Để trống để dùng mã đã lưu" : "Mã GitHub cho workhub-data",text:$token)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: { Text("GitHub · phannghia51196") }
+                footer: { Text("Mã cần quyền Contents đọc và ghi. Sau khi đăng nhập, mã được lưu trong Keychain trên iPhone này.") }
+                if !problem.isEmpty { Text(problem).foregroundStyle(.red).font(.subheadline) }
                 Section {
                     Button { Task { await submit() } } label: {
-                        HStack { Spacer(); if waiting { ProgressView() } else { Text(reset ? "Lưu mật khẩu" : "Đăng nhập").bold() }; Spacer() }
+                        HStack {
+                            Spacer()
+                            if waiting { ProgressView() } else { Text(change ? "Lưu mật khẩu chung" : "Đăng nhập").bold() }
+                            Spacer()
+                        }
                     }.buttonStyle(.borderedProminent).tint(.teal)
-                    if !changing { Button("Tiếp tục xem với tư cách khách") { dismiss() }.frame(maxWidth:.infinity) }
-                }.listRowBackground(Color.clear)
+                    if !changing {
+                        Button(setup ? "Quay lại đăng nhập" : "Tạo / đổi mật khẩu") {
+                            setup.toggle(); fresh = ""; again = ""; problem = ""
+                        }
+                        Button("Tiếp tục xem với tư cách khách") { dismiss() }
+                    }
+                }
             }.disabled(waiting).modifier(SeasonalScreen())
+            .navigationTitle(change ? "Mật khẩu chung" : "Đăng nhập").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Đóng") { dismiss() }.disabled(waiting) } }
+            .onAppear { stored = (try? RosterKeychain.read()) != nil }
         }.interactiveDismissDisabled(waiting)
     }
     @MainActor private func submit() async {
+        guard !waiting, !hub.locked else { return }
         waiting = true
         defer { waiting = false }
-        errorText = ""
+        problem = ""
         do {
-            if reset {
-                try AdminPassword.change(password,fresh,again)
-                if verified { hub.admin = true; hub.refreshKeyStatus() }
-                hub.message = "Đã đổi mật khẩu quản trị trên iPhone này."
-            } else {
-                guard name == "admin" else { throw Issue("Sai tài khoản hoặc mật khẩu.") }
-                let first = try AdminPassword.verify(password)
-                if first { verified = true; return }
-                hub.admin = true; hub.refreshKeyStatus()
+            if change && (fresh != again || fresh == password || fresh.isEmpty) {
+                throw Issue("Mật khẩu mới phải khác mật khẩu cũ và khớp với lần nhập lại.")
             }
+            var key = RosterAccess.cleanKey(token)
+            if key.isEmpty { key = try RosterKeychain.read() ?? "" }
+            let access = try await RosterAccess.login(key)
+            try await access.authenticate(password,new:change ? fresh : nil)
+            guard !hub.locked else { return }
+            hub.admin = true
+            do {
+                try RosterKeychain.save(key)
+                if change { hub.message = "Đã lưu mật khẩu chung cho PC và iPhone." }
+            } catch { hub.message = "Đăng nhập thành công nhưng chưa lưu được mã GitHub." }
+            hub.refreshKeyStatus()
             dismiss()
-        } catch { errorText = error.localizedDescription }
+        } catch { problem = error.localizedDescription }
     }
 }
 
