@@ -40,11 +40,11 @@ struct Person: Codable, Identifiable {
     let key: Int
     let name, id, dept: String
     let position: String?
-    let shifts: [String]
+    var shifts: [String]
 }
 struct Roster: Codable {
     let year, month: Int
-    let employees: [Person]
+    var employees: [Person]
     let dates: [String]
 }
 struct Issue: LocalizedError {
@@ -104,6 +104,10 @@ actor Engine {
     @Published var message: String?
     @Published var showWaiting=false
     @Published var roster: Roster?
+    @Published var admin = false
+    @Published var dirty = false
+    var originalRoster: Roster?
+    var rosterSHA: String?
     @Published var alerts = Set<String>()
     @Published var automatic = UserDefaults.standard.bool(forKey:"brf.enabled") {
         didSet { UserDefaults.standard.set(automatic,forKey:"brf.enabled") }
@@ -325,18 +329,17 @@ actor Engine {
     func setRoster(_ data: Data, _ period: Date) async throws {
         guard data.count <= 6*1024*1024 else { throw Issue("Lịch quá lớn.") }
         let y = Int(period.vn("yyyy"))!, m = Int(period.vn("MM"))!
+        guard !dirty else { throw Issue("Lưu hoặc hủy thay đổi trước.") }
         roster = try await engine.call("loadRoster",[data.base64EncodedString(),y,m],as:Roster.self)
+        rosterSHA = nil
+        originalRoster = nil
     }
     func fetchRoster(_ period: Date) async {
-        guard !busy else { return }
+        guard !busy, !dirty else { return }
         busy = true
         defer { busy = false }
-        roster = nil
-        let path = period.vn("yyyy/MM") + ".json"
-        let url = URL(string:"https://raw.githubusercontent.com/dispatchpqc/workhub-data/main/data/"+path)!
         do {
-            let (data,response) = try await URLSession.ephemeralRoster.data(from:url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 5000000 else {throw Issue("Thiếu lịch")}
+            let (data,sha) = try await RosterAccess.read(period)
             let r = try JSONDecoder().decode(Roster.self,from:data)
             var cal = Calendar(identifier:.gregorian)
             cal.timeZone = TimeZone(identifier:"Asia/Ho_Chi_Minh")!
@@ -344,12 +347,16 @@ actor Engine {
                   let end = cal.date(from:DateComponents(year:r.year,month:r.month,day:26)),
                   let start = cal.date(byAdding:.month,value:-1,to:end),
                   r.dates == stride(from:start.timeIntervalSince1970,to:end.timeIntervalSince1970,by:86400).map({Date(timeIntervalSince1970:$0).vn("yyyy-MM-dd")}),
-                  !r.employees.isEmpty, r.employees.allSatisfy({$0.shifts.count==r.dates.count}) else { throw Issue("Sai kỳ") }
+                  !r.employees.isEmpty, Set(r.employees.map(\.key)).count == r.employees.count, r.employees.allSatisfy({$0.shifts.count==r.dates.count}) else { throw Issue("Sai kỳ") }
+            rosterSHA = sha
+            originalRoster = r
             roster = r
             message = "Đã tải lịch "+period.vn("MM/yyyy")
         } catch { message = "Không tải được lịch tháng này. Bạn có thể mở tệp Excel trong Tệp." }
     }
     func clear() {
+        guard !busy, !dirty else { message = "Hãy lưu hoặc hủy thay đổi trước."; return }
+        admin = false; originalRoster = nil; rosterSHA = nil
         do {
             if FileManager.default.fileExists(atPath:stored.path) { try FileManager.default.removeItem(at:stored) }
             revision += 1

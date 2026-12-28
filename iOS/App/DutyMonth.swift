@@ -46,7 +46,7 @@ struct PeriodPicker: View {
     }
 }
 
-private enum DutyCode {
+enum DutyCode {
     static let hours = [
         "M":"07:30–19:30", "E":"19:30–07:30", "HC":"08:30–17:30", "C9":"09:00–21:00",
         "NC":"08:30–12:30", "HS":"07:30–19:30", "HT":"19:30–07:30", "SS":"07:30–19:30",
@@ -147,7 +147,11 @@ private struct ShiftSummary: View {
 }
 
 struct DutyTable: View {
+    @EnvironmentObject private var hub:Hub
+    @State private var cell:ShiftSelection?
+    @State private var person:Person?
     let roster: Roster
+    let wide:Bool
     @State private var query = ""
     @ScaledMetric(relativeTo:.caption) private var height: CGFloat = 38
     @AppStorage("schedule.department") private var selection = ""
@@ -186,11 +190,14 @@ struct DutyTable: View {
                 .foregroundStyle(active ? Color.white : Color.primary)
             ForEach(rows,id:\.key) { p in
                 let code = p.code(i)
-                Text(code.isEmpty ? "–" : code)
+                let value = Text(code.isEmpty ? "–" : code)
                     .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.6)
                     .frame(width:54,height:height)
                     .background(DutyCode.color(code).opacity(code.isEmpty ? 0.04 : 0.18))
                     .accessibilityLabel(Text(p.name + ", " + date + ", " + DutyCode.detail(code)))
+                if hub.editable {
+                    Button { cell = ShiftSelection(person:p,index:i,date:date) } label: { value.contentShape(Rectangle()) }.buttonStyle(.plain)
+                } else { value }
             }
         }.overlay(Rectangle().stroke(active ? Color.teal : Color.clear)).id(i)
     }
@@ -198,6 +205,7 @@ struct DutyTable: View {
         let rows = people
         let today = Date().vn("yyyy-MM-dd")
         Section {
+            if !wide {
             HStack {
                 Picker("Phòng ban / vị trí",selection:Binding(get:{ department },set:{ value in
                 selection=value
@@ -231,26 +239,32 @@ struct DutyTable: View {
                     }
                 }
             }
+            }
             if rows.isEmpty || roster.dates.isEmpty {
                 Text("Không có dữ liệu phù hợp").foregroundStyle(.secondary)
             } else {
                 ScrollViewReader { proxy in
                     VStack(alignment:.leading,spacing:8) {
+                        if !wide {
                         HStack {
-                            Label(String(rows.count) + " người · Chỉ xem",systemImage:"lock")
+                            Label(String(rows.count) + (hub.editable ? " người · Chỉnh sửa" : " người · Chỉ xem"),systemImage:hub.editable ? "pencil" : "lock")
                             Spacer()
                             if let idx = roster.dates.firstIndex(of:today) {
                                 Button("Hôm nay") { proxy.scrollTo(idx,anchor:.leading) }.buttonStyle(.borderless)
                             }
                         }
+                        }
                         HStack(alignment:.top,spacing:4) {
                             VStack(alignment:.leading,spacing:2) {
                                 Text("Nhân viên").bold().frame(height:height)
                                 ForEach(rows,id:\.key) { p in
-                                    Text(p.name.isEmpty ? p.id : p.name)
+                                    let label = Text(p.name.isEmpty ? p.id : p.name)
                                         .fontWeight(.medium).lineLimit(3).minimumScaleFactor(0.7)
                                         .frame(width:104,height:height,alignment:.leading)
                                         .background(Color.secondary.opacity(0.065))
+                                    if hub.editable {
+                                        Button { person = p } label: { label.contentShape(Rectangle()) }.buttonStyle(.plain)
+                                    } else { label }
                                 }
                             }.frame(width:104,alignment:.leading)
                             ScrollView(.horizontal) {
@@ -261,13 +275,18 @@ struct DutyTable: View {
                                 }
                             }
                         }.font(.caption).monospacedDigit()
-                        Text("Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải. Sửa ca trên WorkHub PC.")
-                            .font(.caption).foregroundStyle(.secondary)
+                        if !wide {
+                            Text(hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }.onAppear {
                         if let idx = roster.dates.firstIndex(of:today) { proxy.scrollTo(idx,anchor:.leading) }
                     }
                 }
             }
         }.modifier(SeasonalRows())
+        .listRowInsets(wide ? EdgeInsets() : EdgeInsets(top:6,leading:12,bottom:6,trailing:12))
+        .sheet(item:$cell) { ShiftEditor(cell:$0) }
+        .sheet(item:$person) { PersonEditor(existing:$0) }
     }
 }

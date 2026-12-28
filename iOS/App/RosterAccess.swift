@@ -1,0 +1,214 @@
+import SwiftUI
+import Security
+
+enum AdminPassword {
+    private static var query: [String: Any] {
+        [kSecClass as String:kSecClassGenericPassword,
+         kSecAttrService as String:"WorkHub.DutyAdmin.v1", kSecAttrAccount as String:"admin"]
+    }
+    static func verify(_ password:String) throws -> Bool {
+        var q = query
+        q[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let result = SecItemCopyMatching(q as CFDictionary,&item)
+        let initial = result == errSecItemNotFound
+        guard initial || result == errSecSuccess else { throw Issue("Không đọc được Keychain.") }
+        let expected = initial ? Data("admin".utf8) : (item as? Data)
+        guard !password.isEmpty, let expected, expected == Data(password.utf8) else {
+            throw Issue("Sai tài khoản hoặc mật khẩu.")
+        }
+        return initial
+    }
+    static func change(_ current:String, _ new:String, _ repeatValue:String) throws {
+        let initial = try verify(current)
+        guard new.trimmingCharacters(in:.whitespacesAndNewlines).count >= 10, new != current, new == repeatValue else {
+            throw Issue("Dùng ít nhất 10 ký tự, khác mật khẩu cũ và nhập lại trùng khớp.")
+        }
+        let values:[String:Any] = [kSecValueData as String:Data(new.utf8),
+            kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let result = initial ? SecItemAdd(query.merging(values) { _,v in v } as CFDictionary,nil)
+                             : SecItemUpdate(query as CFDictionary,values as CFDictionary)
+        guard result == errSecSuccess else { throw Issue("Không lưu được mật khẩu vào Keychain.") }
+    }
+}
+
+struct RosterAccess {
+    private let token:String
+    private static let root = "https://api.github.com/repos/dispatchpqc/workhub-data"
+    static func path(_ period:Date) -> String { "data/" + period.vn("yyyy/MM") + ".json" }
+    static func login(_ input:String) async throws -> RosterAccess {
+        let key = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !key.isEmpty else { throw Issue("Cần mã GitHub có quyền ghi kho lịch.") }
+        let account = RosterAccess(token:key)
+        let data = try await account.request("")
+        struct Repo:Decodable { struct Rights:Decodable { let push:Bool }; let permissions:Rights? }
+        guard try JSONDecoder().decode(Repo.self,from:data).permissions?.push == true else {
+            throw Issue("Tài khoản GitHub chưa có quyền ghi dispatchpqc/workhub-data.")
+        }
+        return account
+    }
+    private func request(_ path:String, body:Data? = nil) async throws -> Data {
+        var req = URLRequest(url:URL(string:Self.root+path)!,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:25)
+        if !token.isEmpty { req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization") }
+        req.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
+        if let body {
+            req.httpMethod = "PUT"
+            req.httpBody = body
+            req.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        }
+        let (data,res) = try await URLSession.ephemeralRoster.data(for:req)
+        switch (res as? HTTPURLResponse)?.statusCode ?? 0 {
+        case 200,201: return data
+        case 401,403: throw Issue("GitHub từ chối. Kiểm tra mã và quyền Contents của kho lịch.")
+        case 409,422: throw Issue("Lịch có thể đã đổi trên GitHub. Bản sửa vẫn còn trên máy. Hãy đối chiếu trước khi tải lại.")
+        case 404: throw Issue("Không tìm thấy lịch hoặc thiếu quyền đọc.")
+        default: throw Issue("Không kết nối được kho lịch.")
+        }
+    }
+    static func read(_ period:Date) async throws -> (Data,String) {
+        struct File:Decodable { let content,sha:String }
+        let data = try await RosterAccess(token:"").request("/contents/"+path(period)+"?ref=main")
+        let file = try JSONDecoder().decode(File.self,from:data)
+        guard let bytes = Data(base64Encoded:file.content,options:.ignoreUnknownCharacters) else { throw Issue("Sai dữ liệu lịch.") }
+        return (bytes,file.sha)
+    }
+    func write(_ roster:Roster, sha:String) async throws -> String {
+        struct Commit:Decodable { struct File:Decodable { let sha:String }; let content:File }
+        guard !sha.isEmpty, !roster.employees.isEmpty,
+              Set(roster.employees.map(\.key)).count == roster.employees.count,
+              roster.employees.allSatisfy({ $0.shifts.count == roster.dates.count }) else { throw Issue("Kiểm tra lại dữ liệu lịch.") }
+        let path = String(format:"data/%04d/%02d.json",roster.year,roster.month)
+        let encoded = try JSONEncoder().encode(roster).base64EncodedString()
+        let payload = ["message":"Update roster "+path,"branch":"main","sha":sha,"content":encoded]
+        let result = try await request("/contents/"+path,body:JSONEncoder().encode(payload))
+        return try JSONDecoder().decode(Commit.self,from:result).content.sha
+    }
+}
+
+extension Hub {
+    var editable:Bool { admin && rosterSHA != nil && !busy && !locked }
+    func edit(_ action:(inout Roster)->Void) {
+        guard editable, var draft = roster else { return }
+        action(&draft)
+        roster = draft
+        dirty = true
+    }
+    func discard() {
+        if dirty { roster = originalRoster }
+        dirty = false
+    }
+    func saveRoster(token:String) async {
+        guard editable, dirty, let roster, let rosterSHA else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let access = try await RosterAccess.login(token)
+            guard admin, !locked else { return }
+            let sha = try await access.write(roster,sha:rosterSHA)
+            self.rosterSHA = sha
+            originalRoster = roster
+            dirty = false
+            message = "Đã lưu lịch lên GitHub."
+        } catch { message = error.localizedDescription }
+    }
+}
+
+struct AdminForm: View {
+    @EnvironmentObject private var hub:Hub
+    @Environment(\.dismiss) private var dismiss
+    let changing:Bool
+    @State private var name = "admin"
+    @State private var password = ""
+    @State private var fresh = ""
+    @State private var again = ""
+    @State private var errorText = ""
+    @State private var waiting = false
+    @State private var verified = false
+    private var reset:Bool { changing || verified }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(spacing:8) {
+                        Image(systemName:reset ? "key.fill" : "person.crop.circle.badge.checkmark")
+                            .font(.largeTitle).foregroundStyle(.teal)
+                        Text(reset ? "Đổi mật khẩu admin" : "Quản trị lịch trực").font(.title2.bold())
+                        Text(reset ? "Mật khẩu chỉ áp dụng trên iPhone này." : "WorkHub · Điều phối ca trực")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }.frame(maxWidth:.infinity).padding(.vertical,12)
+                }.listRowBackground(Color.clear)
+                Section {
+                    if !reset {
+                        TextField("Tài khoản",text:$name).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    if !verified {
+                        SecureField(reset ? "Mật khẩu hiện tại" : "Mật khẩu",text:$password).textContentType(.password)
+                    }
+                    if reset {
+                        SecureField("Mật khẩu mới · ít nhất 10 ký tự",text:$fresh).textContentType(.newPassword)
+                        SecureField("Nhập lại mật khẩu",text:$again).textContentType(.newPassword)
+
+                    }
+                } footer: {
+                    if !reset { Text("Đăng nhập để chỉnh bản nháp. Khi lưu, GitHub sẽ xác minh quyền ghi riêng.") }
+                }.modifier(SeasonalRows())
+                if !errorText.isEmpty { Text(errorText).foregroundStyle(.red).font(.subheadline) }
+                Section {
+                    Button { Task { await submit() } } label: {
+                        HStack { Spacer(); if waiting { ProgressView() } else { Text(reset ? "Lưu mật khẩu" : "Đăng nhập").bold() }; Spacer() }
+                    }.buttonStyle(.borderedProminent).tint(.teal)
+                    if !changing { Button("Tiếp tục xem với tư cách khách") { dismiss() }.frame(maxWidth:.infinity) }
+                }.listRowBackground(Color.clear)
+            }.disabled(waiting).modifier(SeasonalScreen())
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Đóng") { dismiss() }.disabled(waiting) } }
+        }.interactiveDismissDisabled(waiting)
+    }
+    @MainActor private func submit() async {
+        waiting = true
+        defer { waiting = false }
+        errorText = ""
+        do {
+            if reset {
+                try AdminPassword.change(password,fresh,again)
+                if verified { hub.admin = true }
+                hub.message = "Đã đổi mật khẩu quản trị trên iPhone này."
+            } else {
+                guard name == "admin" else { throw Issue("Sai tài khoản hoặc mật khẩu.") }
+                let first = try AdminPassword.verify(password)
+                if first { verified = true; return }
+                hub.admin = true
+            }
+            dismiss()
+        } catch { errorText = error.localizedDescription }
+    }
+}
+
+struct SaveRosterForm: View {
+    @EnvironmentObject private var hub:Hub
+    @Environment(\.dismiss) private var dismiss
+    @State private var token = ""
+    let period:Date
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("Kho công khai · dispatchpqc/workhub-data") {
+                    Label(RosterAccess.path(period),systemImage:"doc.text").monospacedDigit()
+                    Text("Tên, mã nhân viên và lịch trực sẽ hiển thị công khai trên GitHub. Chỉ tiếp tục khi được phép công bố.").font(.subheadline)
+                }
+                Section {
+                    SecureField("Mã truy cập GitHub",text:$token)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                } footer: {
+                    Text("Dùng mã riêng cho kho workhub-data với quyền Contents đọc và ghi. Ứng dụng không lưu mã.")
+                }
+                Button("Xác nhận lưu lịch công khai") {
+                    let key = token
+                    token = ""
+                    dismiss()
+                    Task { await hub.saveRoster(token:key) }
+                }.disabled(token.isEmpty || !hub.editable || !hub.dirty)
+            }.modifier(SeasonalScreen()).navigationTitle("Lưu lịch").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Hủy") { dismiss() } } }
+        }
+    }
+}

@@ -21,7 +21,14 @@ extension View {
         self.modifier(SeasonalPanel())
     }
 }
+final class RotationPolicy: NSObject, UIApplicationDelegate {
+    static var allowWide = false
+    func application(_ application:UIApplication, supportedInterfaceOrientationsFor window:UIWindow?) -> UIInterfaceOrientationMask {
+        Self.allowWide ? .allButUpsideDown : .portrait
+    }
+}
 @main struct WorkHubApp: App {
+    @UIApplicationDelegateAdaptor(RotationPolicy.self) private var rotation
     init() { UNUserNotificationCenter.current().delegate = BRFPresenter.shared }
     @StateObject private var hub = Hub()
     @StateObject private var updates = WorkHubUpdates()
@@ -55,11 +62,17 @@ extension View {
                 if hub.busy { ProgressView("Đang đọc dữ liệu…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)) }
                 if phase != .active { SeasonalSurface().overlay(Image(systemName:"airplane").font(.largeTitle)) }
             }
+            .onChange(of:hub.tab,initial:true) { _,tab in
+                RotationPolicy.allowWide = tab == 2
+                for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                    scene.windows.first(where:{ $0.isKeyWindow })?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+            }
             .environmentObject(updates)
             .task(id:"\(phase)-\(hub.locked)-\(autoCheck)-\(handoff)") {
                 guard phase == .active, !hub.locked, autoCheck else { return }
                 await updates.check()
-                guard !Task.isCancelled, autoCheck, handoff, !hub.locked, !hub.busy,
+                guard !Task.isCancelled, autoCheck, handoff, !hub.locked, !hub.busy, !hub.dirty,
                       phase == .active, let latest = updates.available,
                       UserDefaults.standard.string(forKey:"updates.sent") != latest else { return }
                 await updates.install(latest)
@@ -368,6 +381,12 @@ struct FlightInfo: View {
 }
 
 struct Schedule: View {
+    @Environment(\.verticalSizeClass) private var size
+    @State private var login = false
+    @State private var saving = false
+    @State private var cancelEdits = false
+    @State private var add = false
+    private var wide:Bool { size == .compact && hub.roster?.month == period.month && hub.roster?.year == period.year }
     @Environment(\.holidayDay) private var day
     @State private var showPeriod = false
     @EnvironmentObject var hub: Hub
@@ -379,27 +398,40 @@ struct Schedule: View {
     var body: some View {
         NavigationStack {
             List {
+                if !wide {
                 Section {
                     HStack {
                         Button { showPeriod.toggle() } label: {
                             Label(period.date.vn("MM/yyyy"),systemImage:"calendar")
-                        }.accessibilityLabel("Chọn kỳ trực")
+                        }.disabled(hub.dirty || hub.busy).accessibilityLabel("Chọn kỳ trực")
                         Spacer()
                         Button("Lấy lịch") {
                             let date = period.date
                             Task { await hub.fetchRoster(date) }
-                        }.disabled(hub.busy)
+                        }.disabled(hub.busy || hub.dirty)
                         Spacer()
                         Button("OFF") { leave = true }.fontWeight(.semibold).accessibilityLabel("Đăng ký OFF")
                         Spacer()
                         Button { importing = period.date; picking = true } label: {
                             Image(systemName:"folder").frame(width:36,height:44)
-                        }.disabled(hub.busy).accessibilityLabel("Mở tệp lịch trực")
+                        }.disabled(hub.busy || hub.dirty).accessibilityLabel("Mở tệp lịch trực")
                     }.buttonStyle(.borderless).font(.subheadline)
-                    if showPeriod { PeriodPicker(value:$period, title:"Kỳ trực") }
+                    if showPeriod && !hub.dirty { PeriodPicker(value:$period, title:"Kỳ trực").disabled(hub.busy) }
                 }.modifier(SeasonalRows())
+                    if hub.admin, let loaded = hub.roster, loaded.month == period.month, loaded.year == period.year {
+                        if hub.rosterSHA != nil {
+                            HStack {
+                                Button { add = true } label: { Label("Thêm",systemImage:"person.badge.plus") }
+                                Spacer()
+                                Button("Hủy sửa") { cancelEdits = true }.disabled(!hub.dirty)
+                                Spacer()
+                                Button("Lưu lịch") { saving = true }.bold().disabled(!hub.dirty)
+                            }.font(.subheadline).buttonStyle(.borderless).disabled(hub.busy)
+                        } else { Text("Tệp cục bộ chỉ để xem. Chọn Lấy lịch để sửa bản trên GitHub.").font(.caption) }
+                    }
+                }
                 if let r = hub.roster, r.month == period.month, r.year == period.year {
-                    DutyTable(roster:r).id(period.date)
+                    DutyTable(roster:r,wide:wide).id(period.date)
                 } else if hub.busy {
                     ProgressView("Đang tải lịch…")
                 } else {
@@ -407,7 +439,14 @@ struct Schedule: View {
                 }
             }.listSectionSpacing(8).environment(\.defaultMinListRowHeight,40)
             .modifier(SeasonalScreen()).navigationTitle("Lịch trực").navigationBarTitleDisplayMode(.inline)
+            .toolbar(wide ? .hidden : .visible,for:.navigationBar,.tabBar)
+            .listRowSpacing(wide ? 0 : 4)
             .toolbar {
+                ToolbarItem(placement:.topBarTrailing) {
+                    if !hub.admin {
+                        Button { login = true } label: { Label("Đăng nhập",systemImage:"person.crop.circle") }
+                    } else { Text("Admin").font(.caption.bold()).foregroundStyle(.teal) }
+                }
                 if let event = Festival.active(day) {
                     ToolbarItem(placement:.principal) {
                         HStack(spacing:8) {
@@ -418,6 +457,18 @@ struct Schedule: View {
                     }
                 }
             }
+            .onAppear {
+                if hub.dirty, let loaded = hub.roster {
+                    period.year = loaded.year
+                    period.month = loaded.month
+                }
+            }
+            .sheet(isPresented:$login) { AdminForm(changing:false) }
+            .sheet(isPresented:$add) { PersonEditor(existing:nil) }
+            .confirmationDialog("Hủy toàn bộ thay đổi chưa lưu?",isPresented:$cancelEdits,titleVisibility:.visible) {
+                Button("Hủy thay đổi",role:.destructive) { hub.discard() }
+            }
+            .sheet(isPresented:$saving) { SaveRosterForm(period:period.date) }
             .sheet(isPresented:$leave) {
                 NavigationStack {
                     List { LeaveActions(period:$offPeriod) }
@@ -434,6 +485,8 @@ struct Schedule: View {
 }
 
 struct Preferences: View {
+    @State private var account = false
+    @State private var password = false
     @EnvironmentObject var hub: Hub
     @AppStorage("palette") var palette = 0
     @AppStorage("lock") var lock = false
@@ -443,6 +496,17 @@ struct Preferences: View {
         NavigationStack {
             Form {
                 SectionScene()
+                Section("Tài khoản lịch trực") {
+                    if !hub.admin {
+                        LabeledContent("Khách",value:"Chỉ xem")
+                        Button("Đăng nhập quản trị") { account = true }
+                    } else {
+                        Label("admin",systemImage:"person.crop.circle.badge.checkmark")
+                        Button("Đổi mật khẩu admin") { password = true }
+                        Button("Đăng xuất",role:.destructive) { hub.admin = false }.disabled(hub.dirty || hub.busy)
+                        if hub.dirty { Text("Lưu hoặc hủy thay đổi trước khi đăng xuất.").font(.caption) }
+                    }
+                }.modifier(SeasonalRows())
                 Section("Thông báo BRF") {
                     Toggle("Tự động nhắc trước BRF",isOn:Binding(get:{ hub.automatic },set:{ value in
                         Task { await hub.configure(value) }
@@ -482,6 +546,8 @@ struct Preferences: View {
                 Button("Xem bộ sưu tập chủ đề") { showGallery = true }.modifier(SeasonalRows())
                 UpdateSettings()
             }.modifier(SeasonalScreen()).navigationTitle("Cài đặt")
+            .sheet(isPresented:$account) { AdminForm(changing:false) }
+            .sheet(isPresented:$password) { AdminForm(changing:true) }
             .sheet(isPresented:$showGallery) { HolidayGallery() }
             .confirmationDialog("Xóa dữ liệu WorkHub?",isPresented:$confirm,titleVisibility:.visible) {
                 Button("Xóa dữ liệu",role:.destructive) { hub.clear() }
