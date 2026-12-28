@@ -32,6 +32,39 @@ enum AdminPassword {
     }
 }
 
+private enum RosterKeychain {
+    static var query:[String:Any] {
+        [kSecClass as String:kSecClassGenericPassword,
+         kSecAttrService as String:"WorkHub.GitHub.Roster.v1",
+         kSecAttrAccount as String:"phannghia51196/workhub-data"]
+    }
+    static func read() throws -> String? {
+        var q = query
+        q[kSecReturnData as String] = true
+        var item:CFTypeRef?
+        let result = SecItemCopyMatching(q as CFDictionary,&item)
+        if result == errSecItemNotFound { return nil }
+        guard result == errSecSuccess, let bytes = item as? Data,
+              let key = String(data:bytes,encoding:.utf8), !key.isEmpty else {
+            throw Issue("Không đọc được mã GitHub trong Keychain. Hãy mở khóa iPhone và thử lại.")
+        }
+        return key
+    }
+    static func save(_ key:String) throws {
+        let attributes:[String:Any] = [kSecValueData as String:Data(key.utf8),
+            kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        var rc = SecItemUpdate(query as CFDictionary,attributes as CFDictionary)
+        if rc == errSecItemNotFound {
+            rc = SecItemAdd(query.merging(attributes) { _,new in new } as CFDictionary,nil)
+        }
+        guard rc == errSecSuccess else { throw Issue("Không lưu được mã GitHub vào Keychain.") }
+    }
+    static func remove() throws {
+        let rc = SecItemDelete(query as CFDictionary)
+        guard rc == errSecSuccess || rc == errSecItemNotFound else { throw Issue("Không xóa được mã GitHub.") }
+    }
+}
+
 struct RosterAccess {
     private let token:String
     private static let root = "https://api.github.com/repos/phannghia51196/workhub-data"
@@ -119,18 +152,36 @@ extension Hub {
         if dirty { roster = originalRoster }
         dirty = false
     }
-    func saveRoster(token:String) async {
+    func savedRosterKey() throws -> String? {
+        guard admin, !locked else { return nil }
+        return try RosterKeychain.read()
+    }
+    func refreshKeyStatus() {
+        hasRosterKey = (try? savedRosterKey()) != nil
+    }
+    func forgetRosterKey() throws {
+        try RosterKeychain.remove()
+        hasRosterKey = false
+    }
+    func saveRoster(token:String, remember:Bool, useSaved:Bool) async {
         guard editable, dirty, let roster, let rosterSHA else { return }
         busy = true
         defer { busy = false }
         do {
-            let access = try await RosterAccess.login(token)
+            let key = useSaved ? (try savedRosterKey() ?? "") : RosterAccess.cleanKey(token)
+            let access = try await RosterAccess.login(key)
             guard admin, !locked else { return }
             let sha = try await access.write(roster,sha:rosterSHA)
             self.rosterSHA = sha
             originalRoster = roster
             dirty = false
-            message = "Đã lưu lịch lên GitHub."
+            if remember && !useSaved && admin {
+                do {
+                    try RosterKeychain.save(key)
+                    hasRosterKey = true
+                    message = "Đã lưu lịch và ghi nhớ mã GitHub trên iPhone này."
+                } catch { message = "Đã lưu lịch lên GitHub. " + error.localizedDescription }
+            } else { message = "Đã lưu lịch lên GitHub." }
         } catch { message = error.localizedDescription }
     }
 }
@@ -192,13 +243,13 @@ struct AdminForm: View {
         do {
             if reset {
                 try AdminPassword.change(password,fresh,again)
-                if verified { hub.admin = true }
+                if verified { hub.admin = true; hub.refreshKeyStatus() }
                 hub.message = "Đã đổi mật khẩu quản trị trên iPhone này."
             } else {
                 guard name == "admin" else { throw Issue("Sai tài khoản hoặc mật khẩu.") }
                 let first = try AdminPassword.verify(password)
                 if first { verified = true; return }
-                hub.admin = true
+                hub.admin = true; hub.refreshKeyStatus()
             }
             dismiss()
         } catch { errorText = error.localizedDescription }
@@ -209,6 +260,9 @@ struct SaveRosterForm: View {
     @EnvironmentObject private var hub:Hub
     @Environment(\.dismiss) private var dismiss
     @State private var token = ""
+    @State private var replace = false
+    @State private var remember = true
+    private var useSaved:Bool { hub.hasRosterKey && !replace }
     let period:Date
     var body:some View {
         NavigationStack {
@@ -217,20 +271,77 @@ struct SaveRosterForm: View {
                     Label(RosterAccess.path(period),systemImage:"doc.text").monospacedDigit()
                     Text("Kiểm tra kỳ trước khi lưu. Người có quyền đọc kho sẽ thấy tên, mã nhân viên và ca trực.").font(.subheadline)
                 }
-                Section {
-                    SecureField("Mã truy cập GitHub",text:$token)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                } footer: {
-                    Text("Dùng mã riêng cho kho workhub-data với quyền Contents đọc và ghi. Ứng dụng không lưu mã.")
+                if useSaved {
+                    Section {
+                        Label("Dùng mã đã lưu trên iPhone",systemImage:"key.fill").foregroundStyle(.teal)
+                        Button("Dùng mã khác") { replace = true }
+                    }
+                } else {
+                    Section {
+                        SecureField("Mã truy cập GitHub",text:$token)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Toggle("Ghi nhớ mã trên iPhone",isOn:$remember)
+                    } footer: {
+                        Text("Chỉ lưu mã vào Keychain sau khi ghi lịch thành công. Mã cần quyền Contents đọc và ghi cho workhub-data.")
+                    }
                 }
                 Button("Xác nhận lưu lịch") {
-                    let key = token
+                    let key = token, saved = useSaved, keep = remember
                     token = ""
                     dismiss()
-                    Task { await hub.saveRoster(token:key) }
-                }.disabled(token.isEmpty || !hub.editable || !hub.dirty)
+                    Task { await hub.saveRoster(token:key,remember:keep,useSaved:saved) }
+                }.disabled((!useSaved && token.isEmpty) || !hub.editable || !hub.dirty)
             }.modifier(SeasonalScreen()).navigationTitle("Lưu lịch").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Hủy") { dismiss() } } }
         }
+    }
+}
+
+struct GitHubKeySettings: View {
+    @EnvironmentObject private var hub:Hub
+    @State private var input = ""
+    @State private var editing = false
+    @State private var deleting = false
+    @State private var checking = false
+    @State private var problem = ""
+    var body:some View {
+        Section {
+            Label(hub.hasRosterKey ? "Đã lưu trên iPhone" : "Chưa lưu mã",systemImage:hub.hasRosterKey ? "lock.fill" : "key")
+            if editing {
+                SecureField("Mã GitHub mới",text:$input).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !problem.isEmpty { Text(problem).font(.caption).foregroundStyle(.red) }
+                Button(checking ? "Đang kiểm tra…" : "Kiểm tra và lưu") { Task { await store() } }
+                    .disabled(input.isEmpty || checking)
+                Button("Hủy",role:.cancel) { input = ""; editing = false; problem = "" }.disabled(checking)
+            } else {
+                Button(hub.hasRosterKey ? "Thay mã GitHub" : "Lưu mã GitHub") { editing = true }
+                if hub.hasRosterKey {
+                    Button("Xóa mã khỏi iPhone",role:.destructive) { deleting = true }
+                }
+            }
+        } header: { Text("GitHub · workhub-data") }
+        footer: { Text("Chỉ admin dùng mã đã lưu để tải và ghi lịch. Đăng xuất giữ mã trong Keychain. Khi mã hết hạn, hãy thay mã tại đây.") }
+        .modifier(SeasonalRows())
+        .onDisappear { input = ""; editing = false; problem = "" }
+        .confirmationDialog("Xóa mã GitHub trên iPhone này?",isPresented:$deleting,titleVisibility:.visible) {
+            Button("Xóa mã",role:.destructive) {
+                do { try hub.forgetRosterKey() } catch { hub.message = error.localizedDescription }
+            }
+        }
+    }
+    @MainActor private func store() async {
+        guard hub.admin, !hub.locked, !checking else { return }
+        checking = true
+        defer { checking = false }
+        let key = RosterAccess.cleanKey(input)
+        do {
+            _ = try await RosterAccess.login(key)
+            guard editing, hub.admin, !hub.locked, key == RosterAccess.cleanKey(input) else { return }
+            try RosterKeychain.save(key)
+            hub.hasRosterKey = true
+            input = ""
+            editing = false
+            problem = ""
+        } catch { problem = error.localizedDescription }
     }
 }

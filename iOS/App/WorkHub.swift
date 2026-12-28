@@ -426,7 +426,11 @@ struct Schedule: View {
                         Spacer()
                         Button("Lấy lịch") {
                             let date = period.date
-                            let key = RosterAccess.cleanKey(readKey)
+                            var key = RosterAccess.cleanKey(readKey)
+                            if hub.admin && (key.isEmpty || (hub.hasRosterKey && !showKey)) {
+                                do { key = try hub.savedRosterKey() ?? "" }
+                                catch { hub.message = error.localizedDescription; return }
+                            }
                             if key.isEmpty {
                                 showKey = true
                                 editingKey = true
@@ -436,7 +440,7 @@ struct Schedule: View {
                             Task {
                                 let ok = await hub.fetchRoster(date, token:key)
                                 showKey = !ok
-                                if ok { showPeriod = false }
+                                if ok { showPeriod = false; if hub.hasRosterKey { readKey = "" } }
                             }
                         }.disabled(hub.busy || hub.dirty)
                         Spacer()
@@ -449,7 +453,9 @@ struct Schedule: View {
                     if showPeriod && !hub.dirty {
                         PeriodPicker(value:$period, title:"Kỳ trực").disabled(hub.busy)
                     }
-                    if !hub.dirty && (showKey || showPeriod || hub.roster == nil) {
+                    if hub.admin && hub.hasRosterKey && !showKey && !hub.dirty {
+                        Label("Dùng mã GitHub đã lưu",systemImage:"lock.fill").font(.caption).foregroundStyle(.secondary)
+                    } else if !hub.dirty && (showKey || showPeriod || hub.roster == nil) {
                         Label("Kho riêng · phannghia51196/workhub-data",systemImage:"lock.fill").font(.caption)
                         SecureField("Dán mã GitHub rồi bấm Lấy lịch",text:$readKey)
                             .focused($editingKey).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -489,6 +495,8 @@ struct Schedule: View {
                     portrait
                 }
             }
+            .onChange(of:hub.admin) { _,_ in readKey = ""; showKey = false }
+            .onChange(of:hub.hasRosterKey) { _,_ in readKey = ""; showKey = false }
             .onChange(of:period) { _,_ in query = ""; job = ""; searching = false }
             .modifier(SeasonalScreen()).navigationTitle("Lịch trực").navigationBarTitleDisplayMode(.inline)
             .toolbar(wide ? .hidden : .visible,for:.navigationBar,.tabBar)
@@ -554,10 +562,11 @@ struct Preferences: View {
                     } else {
                         Label("admin",systemImage:"person.crop.circle.badge.checkmark")
                         Button("Đổi mật khẩu admin") { password = true }
-                        Button("Đăng xuất",role:.destructive) { hub.admin = false }.disabled(hub.dirty || hub.busy)
+                        Button("Đăng xuất",role:.destructive) { hub.admin = false; hub.hasRosterKey = false }.disabled(hub.dirty || hub.busy)
                         if hub.dirty { Text("Lưu hoặc hủy thay đổi trước khi đăng xuất.").font(.caption) }
                     }
                 }.modifier(SeasonalRows())
+                if hub.admin { GitHubKeySettings() }
                 Section("Thông báo BRF") {
                     Toggle("Tự động nhắc trước BRF",isOn:Binding(get:{ hub.automatic },set:{ value in
                         Task { await hub.configure(value) }
@@ -593,7 +602,7 @@ struct Preferences: View {
                         if enabled { Task { await hub.unlock(enable:true) } } else { lock = false }
                     }))
                     Button("Xóa dữ liệu trên máy",role:.destructive) { confirm = true }.disabled(hub.busy)
-                } footer: { Text("CREWLIST được lưu trên iPhone. Xóa dữ liệu sẽ hủy các nhắc briefing trong WorkHub.") }.modifier(SeasonalRows())
+                } footer: { Text("CREWLIST được lưu trên iPhone. Xóa dữ liệu sẽ xóa mã GitHub đã lưu và hủy các nhắc briefing trong WorkHub.") }.modifier(SeasonalRows())
                 Button("Xem bộ sưu tập chủ đề") { showGallery = true }.modifier(SeasonalRows())
                 UpdateSettings()
             }.modifier(SeasonalScreen()).navigationTitle("Cài đặt")

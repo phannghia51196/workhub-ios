@@ -105,6 +105,7 @@ actor Engine {
     @Published var showWaiting=false
     @Published var roster: Roster?
     @Published var admin = false
+    @Published var hasRosterKey = false
     @Published var dirty = false
     var originalRoster: Roster?
     var rosterSHA: String?
@@ -362,8 +363,9 @@ actor Engine {
     }
     func clear() {
         guard !busy, !dirty else { message = "Hãy lưu hoặc hủy thay đổi trước."; return }
-        admin = false; originalRoster = nil; rosterSHA = nil
         do {
+            try forgetRosterKey()
+            admin = false; originalRoster = nil; rosterSHA = nil
             if FileManager.default.fileExists(atPath:stored.path) { try FileManager.default.removeItem(at:stored) }
             revision += 1
             generation += 1
