@@ -34,7 +34,7 @@ enum AdminPassword {
 
 struct RosterAccess {
     private let token:String
-    private static let root = "https://api.github.com/repos/dispatchpqc/workhub-data"
+    private static let root = "https://api.github.com/repos/phannghia51196/workhub-data"
     static func path(_ period:Date) -> String { "data/" + period.vn("yyyy/MM") + ".json" }
     static func login(_ input:String) async throws -> RosterAccess {
         let key = input.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -43,7 +43,7 @@ struct RosterAccess {
         let data = try await account.request("")
         struct Repo:Decodable { struct Rights:Decodable { let push:Bool }; let permissions:Rights? }
         guard try JSONDecoder().decode(Repo.self,from:data).permissions?.push == true else {
-            throw Issue("Tài khoản GitHub chưa có quyền ghi dispatchpqc/workhub-data.")
+            throw Issue("Tài khoản GitHub chưa có quyền ghi phannghia51196/workhub-data.")
         }
         return account
     }
@@ -65,9 +65,9 @@ struct RosterAccess {
         default: throw Issue("Không kết nối được kho lịch.")
         }
     }
-    static func read(_ period:Date) async throws -> (Data,String) {
+    static func read(_ period:Date, token:String) async throws -> (Data,String) {
         struct File:Decodable { let content,sha:String }
-        let data = try await RosterAccess(token:"").request("/contents/"+path(period)+"?ref=main")
+        let data = try await RosterAccess(token:token).request("/contents/"+path(period)+"?ref=main")
         let file = try JSONDecoder().decode(File.self,from:data)
         guard let bytes = Data(base64Encoded:file.content,options:.ignoreUnknownCharacters) else { throw Issue("Sai dữ liệu lịch.") }
         return (bytes,file.sha)
@@ -191,9 +191,9 @@ struct SaveRosterForm: View {
     var body:some View {
         NavigationStack {
             Form {
-                Section("Kho công khai · dispatchpqc/workhub-data") {
+                Section("phannghia51196/workhub-data") {
                     Label(RosterAccess.path(period),systemImage:"doc.text").monospacedDigit()
-                    Text("Tên, mã nhân viên và lịch trực sẽ hiển thị công khai trên GitHub. Chỉ tiếp tục khi được phép công bố.").font(.subheadline)
+                    Text("Kiểm tra kỳ trước khi lưu. Người có quyền đọc kho sẽ thấy tên, mã nhân viên và ca trực.").font(.subheadline)
                 }
                 Section {
                     SecureField("Mã truy cập GitHub",text:$token)
@@ -201,7 +201,7 @@ struct SaveRosterForm: View {
                 } footer: {
                     Text("Dùng mã riêng cho kho workhub-data với quyền Contents đọc và ghi. Ứng dụng không lưu mã.")
                 }
-                Button("Xác nhận lưu lịch công khai") {
+                Button("Xác nhận lưu lịch") {
                     let key = token
                     token = ""
                     dismiss()

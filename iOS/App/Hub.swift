@@ -334,12 +334,12 @@ actor Engine {
         rosterSHA = nil
         originalRoster = nil
     }
-    func fetchRoster(_ period: Date) async {
+    func fetchRoster(_ period: Date, token:String = "") async {
         guard !busy, !dirty else { return }
         busy = true
         defer { busy = false }
         do {
-            let (data,sha) = try await RosterAccess.read(period)
+            let (data,sha) = try await RosterAccess.read(period,token:token)
             let r = try JSONDecoder().decode(Roster.self,from:data)
             var cal = Calendar(identifier:.gregorian)
             cal.timeZone = TimeZone(identifier:"Asia/Ho_Chi_Minh")!
@@ -352,7 +352,7 @@ actor Engine {
             originalRoster = r
             roster = r
             message = "Đã tải lịch "+period.vn("MM/yyyy")
-        } catch { message = "Không tải được lịch tháng này. Bạn có thể mở tệp Excel trong Tệp." }
+        } catch { message = "Không tải được lịch. Kiểm tra kỳ, mạng và mã đọc kho trong mục chọn tháng." }
     }
     func clear() {
         guard !busy, !dirty else { message = "Hãy lưu hoặc hủy thay đổi trước."; return }

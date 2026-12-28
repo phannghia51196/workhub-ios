@@ -389,6 +389,7 @@ struct Schedule: View {
     private var wide:Bool { size == .compact && hub.roster?.month == period.month && hub.roster?.year == period.year }
     @Environment(\.holidayDay) private var day
     @State private var showPeriod = false
+    @State private var readKey = ""
     @EnvironmentObject var hub: Hub
     @State private var period = DutyPeriod()
     @State private var picking = false
@@ -423,7 +424,7 @@ struct Schedule: View {
                         Spacer()
                         Button("Lấy lịch") {
                             let date = period.date
-                            Task { await hub.fetchRoster(date) }
+                            Task { await hub.fetchRoster(date,token:readKey.trimmingCharacters(in:.whitespacesAndNewlines)) }
                         }.disabled(hub.busy || hub.dirty)
                         Spacer()
                         Button("OFF") { leave = true }.fontWeight(.semibold).accessibilityLabel("Đăng ký OFF")
@@ -432,7 +433,11 @@ struct Schedule: View {
                             Image(systemName:"folder").frame(width:36,height:44)
                         }.disabled(hub.busy || hub.dirty).accessibilityLabel("Mở tệp lịch trực")
                     }.buttonStyle(.borderless).font(.subheadline)
-                    if showPeriod && !hub.dirty { PeriodPicker(value:$period, title:"Kỳ trực").disabled(hub.busy) }
+                    if showPeriod && !hub.dirty {
+                        PeriodPicker(value:$period, title:"Kỳ trực").disabled(hub.busy)
+                        SecureField("Mã đọc kho riêng · phannghia51196",text:$readKey)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
                 }.modifier(SeasonalRows())
                     if hub.admin, let loaded = hub.roster, loaded.month == period.month, loaded.year == period.year {
                         if hub.rosterSHA != nil {

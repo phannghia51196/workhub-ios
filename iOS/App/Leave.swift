@@ -4,8 +4,8 @@ import VisionKit
 import AVFoundation
 
 enum LeaveLink {
-    static let prefix = "https://workhub-off-pqc.pages.dev/off/#"
-    private static let legacy = "https://workhub-iphone.feycob64.chatgpt.site/off/#"
+    static let prefix = "https://workhub-iphone.feycob64.chatgpt.site/off/#"
+    private static let legacy = "https://workhub-off-pqc.pages.dev/off/#"
     static func valid(_ text:String) -> URL? {
         guard let source = [prefix, legacy].first(where: { text.hasPrefix($0) }) else {return nil}
         let period = String(text.dropFirst(source.count))
