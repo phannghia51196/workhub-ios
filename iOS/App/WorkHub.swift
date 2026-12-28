@@ -186,7 +186,6 @@ struct Dashboard: View {
     private var briefings: [Flight] {
         hub.flights.filter { $0.brief != nil }.sorted { ($0.brief ?? $0.start) < ($1.brief ?? $1.start) }
     }
-    private var next: Flight? { briefings.first { $0.start > Date() } }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -205,14 +204,7 @@ struct Dashboard: View {
                         .background { if let event = festival { PaintedSky(event:event,motion:true).ignoresSafeArea(edges:.top) } }
                         .padding(.horizontal,-16).padding(.top,-16).padding(.bottom,festival == nil ? 0 : -42)
                     if hub.sheet != nil { QuickBoard() }
-                    if let f=next {
-                        NavigationLink { BriefingLegs(first:f) } label:{ FlightHero(flight:f,demo:hub.demo) }.buttonStyle(.plain)
-                    } else if hub.sheet == nil {
-                        FlightHero(flight:nil,demo:false)
-                    } else {
-                        Label(hub.role=="ALL" ? "Chọn CP+ hoặc CM để xem briefing." : "Không còn briefing sắp tới trong bảng này.",systemImage:"clock").panel()
-                    }
-                    if let sheet=hub.sheet {
+                    if hub.sheet != nil {
                         #if targetEnvironment(simulator)
                         if hub.demo {
                             Color.clear.frame(height:0).onAppear {
@@ -220,38 +212,32 @@ struct Dashboard: View {
                             }
                         }
                         #endif
-                        VStack(alignment:.leading,spacing:6) {
-                            Text(hub.filename).font(.subheadline.bold()).lineLimit(2)
-                            Text("\(sheet.count) chuyến trong tệp · \(hub.flights.count) đang xem").font(.caption).foregroundStyle(.secondary)
-                            if sheet.removed>0 { Text("Đã bỏ \(sheet.removed) cột Zulu").font(.caption).foregroundStyle(.secondary) }
-                            if !hub.network.isEmpty { Text(hub.network).font(.caption2).foregroundStyle(.secondary) }
-                        }.panel()
+                        if briefings.isEmpty {
+                            Text(hub.role == "ALL" ? "Chọn CP+ hoặc CM trong Chuyến bay để xem BRF." : "Không có chặng đầu tại sân bay đang chọn.").foregroundStyle(.secondary)
+                        }
                         HStack {
                             Text("Chặng đầu · BRF (\(briefings.count))").font(.headline)
                             Spacer()
                             Button("Tất cả") { hub.showWaiting=false;hub.tab=1 }.font(.subheadline)
                         }
-                        ForEach(briefings) { f in
-                            NavigationLink { BriefingLegs(first:f) } label: {
-                                VStack(alignment:.leading,spacing:6) {
+                        VStack(spacing:0) {
+                            ForEach(briefings) { f in
+                                NavigationLink { BriefingLegs(first:f) } label: {
                                     HStack {
-                                        Text("9G" + f.number).font(.headline)
+                                        Text(f.number).font(.headline)
                                         Spacer()
                                         if let time = f.brief {
-                                            Text("BRF " + time.vn("dd/MM · HH:mm")).font(.subheadline.bold()).foregroundStyle(.teal)
+                                            Text(time.vn("dd/MM")).foregroundStyle(.secondary)
+                                            Text("BRF " + time.vn("HH:mm")).bold().foregroundStyle(.teal)
                                         }
                                         Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    HStack {
-                                        Text(f.from + " → " + f.to)
-                                        Spacer()
-                                        Text("STD " + f.start.vn("HH:mm"))
-                                        Text(String(f.chain?.count ?? 1) + " chặng")
-                                    }.font(.caption).foregroundStyle(.secondary)
-                                }.monospacedDigit().panel()
-                            }.buttonStyle(.plain)
-                        }
+                                    }.font(.subheadline).monospacedDigit().frame(minHeight:46).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                Divider()
+                            }
+                        }.panel()
                     } else {
+                        FlightHero(flight:nil,demo:false)
                         ImportButton().buttonStyle(.borderedProminent)
                         Button("Xem dữ liệu minh họa") { Task { await hub.load(nil) } }.frame(maxWidth:.infinity)
                         VStack(alignment:.leading,spacing:12) {
@@ -268,20 +254,24 @@ struct Dashboard: View {
 private struct BriefingLegs: View {
     @EnvironmentObject var hub: Hub
     let first: Flight
-    private var groups: [FlightGroup] {
+    private var legs: [Flight] {
         let index = Dictionary(uniqueKeysWithValues: hub.flights.map { ($0.id, $0) })
-        let ids = index[first.id]?.chain ?? [first.id]
-        return FlightGroup.make(ids.compactMap { index[$0] }, paired: hub.role == "CP")
+        return (index[first.id]?.chain ?? [first.id]).compactMap { index[$0] }
     }
     var body: some View {
         ScrollView {
-            VStack(spacing:12) {
-                ForEach(groups) { group in
-                    if let duty = group.legs.first?.duty {
-                        PilotCard(duty:duty, legs:group.legs)
-                    } else {
-                        ForEach(group.legs) { FlightCell(f:$0) }
-                    }
+            LazyVStack(spacing:12) {
+                ForEach(legs) { leg in
+                    VStack(alignment:.leading,spacing:8) {
+                        FlightCell(f:leg)
+                        Label("Tổ bay · " + leg.number + " (" + String(leg.crew.count) + ")",systemImage:"person.2.fill")
+                            .font(.subheadline.bold()).foregroundStyle(.teal)
+                        if leg.crew.isEmpty { Text("Chưa có danh sách tổ bay").foregroundStyle(.secondary) }
+                        ForEach(leg.crew.indices,id:\.self) { i in
+                            Divider()
+                            Text(leg.crew[i]).font(.subheadline).monospacedDigit()
+                        }
+                    }.panel()
                 }
             }.padding(16)
         }.modifier(SeasonalScreen()).navigationTitle("Các chặng · 9G" + first.number)
@@ -498,6 +488,7 @@ struct FlightInfo: View {
 }
 
 struct Schedule: View {
+    @AppStorage("schedule.table") private var tableMode = true
     @EnvironmentObject var hub: Hub
     @State private var period = DutyPeriod()
     @State private var picking = false
@@ -521,7 +512,15 @@ struct Schedule: View {
                     }.buttonStyle(.borderless)
                 }.modifier(SeasonalRows())
                 if let r = hub.roster, r.month == period.month, r.year == period.year {
-                    DutyMonth(roster:r).id(period.date)
+                    Picker("Hiển thị",selection:$tableMode) {
+                        Text("Bảng trực").tag(true)
+                        Text("Lịch tháng").tag(false)
+                    }.pickerStyle(.segmented)
+                    if tableMode {
+                        DutyTable(roster:r).id(period.date)
+                    } else {
+                        DutyMonth(roster:r).id(period.date)
+                    }
                 } else if hub.busy {
                     ProgressView("Đang tải lịch…")
                 } else {

@@ -47,6 +47,7 @@ function crewRows(legs,mode='CP'){
   const row=[day,no,tail,from,to,start,end]
   if(cp)rows.push([...row,'AN (CP+) '+cp])
   if(fo)rows.push([...row,'BINH (FO) '+fo])
+  if(no==='910')rows.push([...row,'DEMO (CM) 9001'])
  }
  X.utils.book_append_sheet(book,X.utils.aoa_to_sheet(rows),'Crew')
  ctx.loadCrew(X.write(book,{type:'base64',bookType:'xlsx'}))
@@ -55,6 +56,11 @@ function crewRows(legs,mode='CP'){
 const first=['101','PQC','HAN','01:00','03:00','1001','2001']
 const back=['102','HAN','PQC','04:00','06:00','1001','2001']
 const other=['401','PQC','DAD','02:00','03:30','1002','2002']
+const mixed=crewRows([['910',...first.slice(1)],back])
+assert.deepEqual(mixed[0].chain,mixed.map(f=>f.id))
+assert.equal(mixed[0].crew.length,3)
+assert(mixed[0].crew.includes('CM  DEMO  9001'))
+assert.equal(mixed[1].crew.length,2)
 const list=crewRows([back,other,first,first])
 assert.equal(list.length,3)
 assert.deepEqual(list[0].crew,['CP+  AN  1001','FO  BINH  2001'])

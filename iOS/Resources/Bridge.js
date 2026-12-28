@@ -77,26 +77,26 @@ function flightsJSON(mode,station,now) {
   for(const g of groups) {
     const chain=[];
     for(const [idx,f] of g.seq.entries()){
-    const start=utc(f.stdDt), end=utc(f.staDt)||start+120*MIN;
-    const tr={dataset:{utc:start,sta:end,reg:f.reg.toUpperCase(),dep:f.dep,arr:f.arr,flt:f.flt}};
-    const original=legKey(f.reg,start,f.flt);
-    if (!identities.has(original)) identities.set(original,f);
-    const key=identities.get(original)===f ? original : [original,f.dep,f.arr].join('|');
-    chain.push(key);
-    const st=statusOf(tr,now);
-    const prev=previousLeg(tr), query=queryOf(tr);
-    const route=[];
-    for(let leg=prev;leg && route.length<6;leg=inbound.get(leg.key)){
-      route.unshift({number:leg.number,from:leg.from,to:leg.to,start:leg.start});
+      const start=utc(f.stdDt), end=utc(f.staDt)||start+120*MIN;
+      const tr={dataset:{utc:start,sta:end,reg:f.reg.toUpperCase(),dep:f.dep,arr:f.arr,flt:f.flt}};
+      const original=legKey(f.reg,start,f.flt);
+      if (!identities.has(original)) identities.set(original,f);
+      const key=identities.get(original)===f ? original : [original,f.dep,f.arr].join('|');
+      chain.push(key);
+      const st=statusOf(tr,now);
+      const prev=previousLeg(tr), query=queryOf(tr);
+      const route=[];
+      for(let leg=prev;leg && route.length<6;leg=inbound.get(leg.key)){
+        route.unshift({number:leg.number,from:leg.from,to:leg.to,start:leg.start});
+      }
+      const crew=(f.crewMembers?.length ? f.crewMembers : getRelevantMembers(f,mode)).map(m=>[m.roleBase+(m.dhc?' DHC':''),m.name,m.id].join('  '));
+      const brief=idx===0 && mode!=='ALL'?start-brfOffsetMinFor(f.arr)*MIN:null;
+      if(legs.has(key)&&!brief)continue;
+      legs.set(key,{id:key,chain:brief ? chain : null,duty:duties.get(f)||null,number:callsignOf(f.flt).number,reg:f.reg,from:f.dep,to:f.arr,start,end,brief,crew,route,
+        status:st.text,kind:st.cls,detail:st.detail||(st.estimate?'Theo lịch':st.live||st.landed?'ADS-B':'Chưa xác nhận'),
+        estimate:!!st.estimate,waiting:!!st.waiting,query,target:st.target||callsignOf(f.flt).number,live:!!st.live,
+        eligible:now>=trackingStart(tr,start,prev)&&now<=end+180*MIN,checked:liveState.get(query)?.at||null});
     }
-    const crew=(mode==='ALL'?(f.crewMembers||[]):getRelevantMembers(f,mode)).map(m=>[m.roleBase,m.name,m.id].join('  '));
-    const brief=idx===0 && mode!=='ALL'?start-brfOffsetMinFor(f.arr)*MIN:null;
-    if(legs.has(key)&&!brief)continue;
-    legs.set(key,{id:key,chain:brief ? chain : null,duty:duties.get(f)||null,number:callsignOf(f.flt).number,reg:f.reg,from:f.dep,to:f.arr,start,end,brief,crew,route,
-      status:st.text,kind:st.cls,detail:st.detail||(st.estimate?'Theo lịch':st.live||st.landed?'ADS-B':'Chưa xác nhận'),
-      estimate:!!st.estimate,waiting:!!st.waiting,query,target:st.target||callsignOf(f.flt).number,live:!!st.live,
-      eligible:now>=trackingStart(tr,start,prev)&&now<=end+180*MIN,checked:liveState.get(query)?.at||null});
-  }
   }
   return JSON.stringify([...legs.values()].sort((a,b)=>a.start-b.start));
 }

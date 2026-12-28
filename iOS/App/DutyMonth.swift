@@ -200,3 +200,78 @@ struct DutyMonth: View {
         }
     }
 }
+
+
+struct DutyTable: View {
+    let roster: Roster
+    @State private var query = ""
+    @ScaledMetric(relativeTo:.caption) private var height: CGFloat = 46
+    private var people: [Person] {
+        roster.employees.filter {
+            query.isEmpty || ($0.name + " " + $0.id + " " + $0.dept).localizedStandardContains(query)
+        }
+    }
+    private func column(_ i: Int, _ rows: [Person], _ today: String) -> some View {
+        let date = roster.dates[i]
+        let active = date == today
+        let label = String(date.suffix(2)) + "/" + String(date.dropFirst(5).prefix(2))
+        return VStack(spacing:2) {
+            Text(label).bold().frame(width:54,height:height)
+                .background(active ? Color.teal : Color.secondary.opacity(0.12))
+                .foregroundStyle(active ? Color.white : Color.primary)
+            ForEach(rows,id:\.key) { p in
+                let code = p.code(i)
+                Text(code.isEmpty ? "–" : code)
+                    .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.6)
+                    .frame(width:54,height:height)
+                    .background(DutyCode.color(code).opacity(code.isEmpty ? 0.04 : 0.18))
+                    .accessibilityLabel(Text(p.name + ", " + date + ", " + DutyCode.detail(code)))
+            }
+        }.overlay(Rectangle().stroke(active ? Color.teal : Color.clear)).id(i)
+    }
+    var body: some View {
+        let rows = people
+        let today = Date().vn("yyyy-MM-dd")
+        Section {
+            TextField("Tìm tên, mã nhân viên hoặc bộ phận", text:$query)
+                .autocorrectionDisabled()
+            if rows.isEmpty || roster.dates.isEmpty {
+                Text("Không có dữ liệu phù hợp").foregroundStyle(.secondary)
+            } else {
+                ScrollViewReader { proxy in
+                    VStack(alignment:.leading,spacing:8) {
+                        HStack {
+                            Label("Chỉ xem",systemImage:"lock")
+                            Spacer()
+                            if let idx = roster.dates.firstIndex(of:today) {
+                                Button("Hôm nay") { proxy.scrollTo(idx,anchor:.leading) }.buttonStyle(.borderless)
+                            }
+                        }
+                        HStack(alignment:.top,spacing:4) {
+                            VStack(alignment:.leading,spacing:2) {
+                                Text("Nhân viên").bold().frame(height:height)
+                                ForEach(rows,id:\.key) { p in
+                                    Text(p.name.isEmpty ? p.id : p.name)
+                                        .fontWeight(.medium).lineLimit(3).minimumScaleFactor(0.7)
+                                        .frame(width:116,height:height,alignment:.leading)
+                                        .background(Color.secondary.opacity(0.065))
+                                }
+                            }.frame(width:116,alignment:.leading)
+                            ScrollView(.horizontal) {
+                                LazyHStack(alignment:.top,spacing:2) {
+                                    ForEach(roster.dates.indices,id:\.self) { i in
+                                        column(i,rows,today)
+                                    }
+                                }
+                            }
+                        }.font(.caption).monospacedDigit()
+                        Text("Vuốt ngang để xem ngày khác. Chỉnh sửa ca trên WorkHub PC.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.onAppear {
+                        if let idx = roster.dates.firstIndex(of:today) { proxy.scrollTo(idx,anchor:.leading) }
+                    }
+                }
+            }
+        }.modifier(SeasonalRows())
+    }
+}
