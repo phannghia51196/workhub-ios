@@ -40,36 +40,38 @@ private struct SharedAdmin:Codable {
     }
 }
 
-private enum RosterKeychain {
-    static var query:[String:Any] {
+enum RosterKeychain {
+    static func lookup(_ editor:String?) -> [String:Any] {
         [kSecClass as String:kSecClassGenericPassword,
-         kSecAttrService as String:"WorkHub.GitHub.Roster.v1",
-         kSecAttrAccount as String:"phannghia51196/workhub-data"]
+         kSecAttrService as String:(editor == nil ? "WorkHub.GitHub.Roster.v1":"WorkHub.Editor.Upload.v1"),
+         kSecAttrAccount as String:(editor ?? "phannghia51196/workhub-data")]
     }
-    static func read() throws -> String? {
-        var q = query
+    static func read(editor:String?=nil) throws -> String? {
+        var q = lookup(editor)
         q[kSecReturnData as String] = true
         var item:CFTypeRef?
         let result = SecItemCopyMatching(q as CFDictionary,&item)
         if result == errSecItemNotFound { return nil }
         guard result == errSecSuccess, let bytes = item as? Data,
               let key = String(data:bytes,encoding:.utf8), !key.isEmpty else {
-            throw Issue("Không đọc được mã GitHub trong Keychain. Hãy mở khóa iPhone và thử lại.")
+            throw Issue("Không đọc được token trong Keychain. Hãy mở khóa iPhone và thử lại.")
         }
         return key
     }
-    static func save(_ key:String) throws {
+    static func save(_ key:String,editor:String?=nil) throws {
+        let query=lookup(editor)
         let attributes:[String:Any] = [kSecValueData as String:Data(key.utf8),
             kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         var rc = SecItemUpdate(query as CFDictionary,attributes as CFDictionary)
         if rc == errSecItemNotFound {
             rc = SecItemAdd(query.merging(attributes) { _,new in new } as CFDictionary,nil)
         }
-        guard rc == errSecSuccess else { throw Issue("Không lưu được mã GitHub vào Keychain.") }
+        guard rc == errSecSuccess else { throw Issue("Không lưu được token vào Keychain.") }
     }
-    static func remove() throws {
+    static func remove(editor:String?=nil) throws {
+        let query=lookup(editor)
         let rc = SecItemDelete(query as CFDictionary)
-        guard rc == errSecSuccess || rc == errSecItemNotFound else { throw Issue("Không xóa được mã GitHub.") }
+        guard rc == errSecSuccess || rc == errSecItemNotFound else { throw Issue("Không xóa được token.") }
     }
 }
 
@@ -439,6 +441,7 @@ struct StaffLogin:Decodable,Identifiable {
         let (data,response)=try await session.data(for:req)
         guard let http=response as? HTTPURLResponse,startCookie==cookie else { throw Issue("Phiên đã thay đổi.") }
         guard http.statusCode==200 else {
+            if http.statusCode==428 && action=="uploadShifts" { throw UploadError.renew }
             let message=(try? JSONDecoder().decode([String:String].self,from:data))?["error"]
             throw Issue(message?.isEmpty == false ? message! : "Đăng nhập lại để xem yêu cầu.")
         }
@@ -472,6 +475,26 @@ struct StaffLogin:Decodable,Identifiable {
         let r=try JSONDecoder().decode(Roster.self,from:data)
         guard !r.dates.isEmpty,r.employees.allSatisfy({$0.shifts.count==r.dates.count}) else {throw Issue("Lịch thiếu dữ liệu.")}
         return r
+    }
+    enum UploadError:Error { case renew }
+    func upload(_ changes:[EditorChange],month:String,user:String,activate:Bool) async throws {
+        guard ready,!user.isEmpty else{throw Issue("Hãy đăng nhập lại.")}
+        let token:String
+        if let saved=try RosterKeychain.read(editor:user){token=saved}
+        else{
+            guard activate else{throw Issue("Hãy lưu token thiết bị trước.")}
+            struct Device:Decodable {let token:String}
+            let data=try await call("deviceToken")
+            token=try JSONDecoder().decode(Device.self,from:data).token
+            try RosterKeychain.save(token,editor:user)
+        }
+        do {
+            let rows=changes.map { ["day":$0.day,"staff":$0.staff,"shift":$0.shift,"oldShift":$0.oldShift] }
+            _=try await call("uploadShifts",["changes":rows,"month":month,"token":token])
+        }catch UploadError.renew {
+            try RosterKeychain.remove(editor:user)
+            throw Issue("Token đã hết hiệu lực. Hãy nạp lại file để tạo token mới.")
+        }
     }
     func change(_ cell:ShiftSelection,_ month:String,_ code:String) async throws {
         _=try await call("editShift",["month":month,"staff":cell.person.id,"day":cell.date,"oldShift":cell.person.shifts[cell.index],"shift":code])

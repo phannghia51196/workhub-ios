@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DutyPeriod: Equatable {
     var year: Int
@@ -348,6 +349,101 @@ struct EditorLogin:View {
     }
 }
 
+struct EditorChange:Decodable {
+    let staff,day,oldShift,shift:String
+}
+private struct EditorWorkbook:FileDocument {
+    static let type=UTType(filenameExtension:"xlsx") ?? .spreadsheet
+    static var readableContentTypes:[UTType]{[type]}
+    let data:Data
+    init(data:Data){self.data=data}
+    init(configuration:ReadConfiguration)throws{data=configuration.file.regularFileContents ?? Data()}
+    func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper{FileWrapper(regularFileWithContents:data)}
+}
+private struct EditorTools:View {
+    @EnvironmentObject private var hub:Hub
+    let month:String
+    @Binding var retry:Int
+    @State private var importing=false
+    @State private var exporting=false
+    @State private var file:EditorWorkbook?
+    @State private var changes:[EditorChange]=[]
+    @State private var confirm=false
+    @State private var activate=false
+    @State private var working=false
+    private func source() throws -> String {
+        guard let r=hub.scopedRoster,month==String(format:"%04d-%02d",r.year,r.month) else{throw Issue("Tải lịch trước.")}
+        struct Input:Encodable {let employees:[Person];let dates,codes:[String]}
+        let codes=["M","E","HC","C9","NC","HS","HT","SS","ST","PS","PT","PN","PS1","PT1","P","NL","SN","OFF"]+(r.shiftDefs ?? [:]).keys.sorted()
+        let data=try JSONEncoder().encode(Input(employees:r.employees,dates:r.dates,codes:codes))
+        return String(decoding:data,as:UTF8.self)
+    }
+    private func run(_ work:@escaping @MainActor () async throws -> Void){
+        guard !working else{return}
+        working=true
+        Task { @MainActor in
+            defer{working=false}
+            do{try await work()}catch{hub.message=error.localizedDescription}
+        }
+    }
+    private func makeTemplate(){
+        run {
+            let json=try source()
+            let bytes=try await hub.engine.call("scopedExcel",[json,""],as:String.self)
+            guard let data=Data(base64Encoded:bytes) else{throw Issue("Không tạo được lịch mẫu.")}
+            file=EditorWorkbook(data:data)
+            exporting=true
+        }
+    }
+    private func readFile(_ url:URL){
+        run {
+            let json=try source()
+            let data=try await hub.engine.open(url)
+            changes=try await hub.engine.call("scopedExcel",[json,data.base64EncodedString()],as:[EditorChange].self)
+            activate=try RosterKeychain.read(editor:hub.editorUser)==nil
+            confirm=true
+        }
+    }
+    private var summary:String {
+        let n=Set(changes.map{$0.staff}).count
+        let cleared=changes.filter{$0.shift.isEmpty}.count
+        let prompt=activate ? " Tạo và lưu token WorkHub cho tài khoản này trong Keychain trên iPhone?":""
+        return String(changes.count)+" ô · "+String(n)+" nhân viên · Xóa "+String(cleared)+" ca."+prompt
+    }
+    var body:some View {
+        Section {
+            HStack {
+                Button("Tải lịch"){retry += 1}
+                Spacer()
+                Button("Lịch mẫu"){makeTemplate()}.disabled(hub.scopedRoster==nil)
+                Spacer()
+                Button("Nạp lịch"){importing=true}.disabled(hub.scopedRoster==nil)
+            }.buttonStyle(.borderless).frame(minHeight:44).disabled(working)
+            if working {ProgressView()}
+        } footer: {
+            Text("Chỉ nạp ca thuộc quyền của bạn. Ô trống giữ nguyên. Nhập dấu - để xóa ca.")
+        }
+        .fileExporter(isPresented:$exporting,document:file,contentType:EditorWorkbook.type,defaultFilename:"Lich-mau-"+month){ result in
+            if case let .failure(err)=result {hub.message=err.localizedDescription}
+        }
+        .fileImporter(isPresented:$importing,allowedContentTypes:[EditorWorkbook.type]){result in
+            switch result {
+            case .success(let url):readFile(url)
+            case .failure(let err):hub.message=err.localizedDescription
+            }
+        }
+        .alert("Lưu trực tiếp · "+month,isPresented:$confirm){
+            Button("Hủy",role:.cancel){}
+            Button(activate ? "Lưu token và lịch":"Lưu lịch"){
+                run {
+                    try await hub.inbox.upload(changes,month:month,user:hub.editorUser,activate:activate)
+                    retry += 1
+                    hub.message="Đã lưu "+String(changes.count)+" ô vào lịch chung."
+                }
+            }
+        }message:{Text(summary)}
+    }
+}
 struct ScopedSchedule:View {
     @EnvironmentObject private var hub:Hub
     @Environment(\.verticalSizeClass) private var size
@@ -368,12 +464,12 @@ struct ScopedSchedule:View {
             } else {
                 List {
                     PeriodPicker(value:$period,title:hub.editorUser)
+                    EditorTools(month:month,retry:$retry).id(month)
                     if let r=hub.scopedRoster {
                         table(r,false)
                     } else if !problem.isEmpty {
                         Text(problem).foregroundStyle(.secondary)
                     } else {ProgressView("Đang tải lịch…")}
-                    Button("Tải lại lịch"){retry += 1}
                 }
             }
         }.task(id:month+String(retry)){

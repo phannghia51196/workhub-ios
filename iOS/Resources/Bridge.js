@@ -102,3 +102,46 @@ function flightsJSON(mode,station,now) {
   }
   return JSON.stringify([...legs.values()].sort((a,b)=>a.start-b.start));
 }
+
+function scopedExcel(json,base64){
+ const r=JSON.parse(json),days=r.dates,people=r.employees.filter(e=>e.canEdit)
+ if(!people.length)throw Error('Kỳ này không có nhân viên thuộc quyền sửa của bạn.')
+ const serial=d=>Date.parse(d+'T00:00:00Z')/86400000+25569
+ if(!base64){
+  const rows=[['Vị trí trực','Mã nhân viên','Họ tên',...days.map(serial)],['','','',...days.map(d=>['CN','T2','T3','T4','T5','T6','T7'][new Date(d+'T00:00:00Z').getUTCDay()])]]
+  for(const p of people)rows.push([p.sourceDept||p.dept,String(p.id),p.name,...days.map(()=>'')])
+  const sheet=XLSX.utils.aoa_to_sheet(rows),book=XLSX.utils.book_new()
+  days.forEach((_,i)=>sheet[XLSX.utils.encode_cell({r:0,c:i+3})].z='dd/mm')
+  sheet['!cols']=[{wch:20},{wch:16},{wch:29},...days.map(()=>({wch:8}))]
+  XLSX.utils.book_append_sheet(book,sheet,'Lịch trực')
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Ô trống giữ nguyên ca. Nhập dấu - để xóa ca.'],['Chỉ điền mã ca vào trang Lịch trực. Không thay đổi mã nhân viên và ngày.'],['Mã ca'],...r.codes.map(c=>[c])]),'Hướng dẫn')
+  return JSON.stringify(XLSX.write(book,{bookType:'xlsx',type:'base64'}))
+ }
+ const wb=XLSX.read(base64,{type:'base64',cellHTML:false,cellDates:false})
+ const sheet=wb.Sheets[wb.SheetNames[0]]
+ if(!sheet?.['!ref'])throw Error('File trống.')
+ const end=XLSX.utils.decode_range(sheet['!ref']).e
+ const cell=(row,col)=>sheet[XLSX.utils.encode_cell({r:row,c:col})]
+ if(end.r>5000||end.c!==days.length+2||cell(0,1)?.v!=='Mã nhân viên'||wb.Workbook?.WBProps?.date1904||!days.every((d,i)=>cell(0,i+3)?.v===serial(d)))throw Error('Mẫu sai kỳ hoặc sai cột ngày. Hãy tải mẫu mới.')
+ const changes=[],seen=new Set()
+ for(let row=2;row<=end.r;row++){
+  const id=String(cell(row,1)?.v??'').trim()
+  if(!id&&!days.some((_,i)=>cell(row,i+3)?.v!=null&&cell(row,i+3).v!==''))continue
+  const matches=people.filter(p=>String(p.id)===id)
+  const p=matches[0]
+  if(!id||matches.length!==1||seen.has(id)||p.name!==cell(row,2)?.v)throw Error('Dòng '+(row+1)+' ngoài quyền sửa, trùng hoặc sai nhân viên.')
+  seen.add(id)
+  days.forEach((day,i)=>{
+   const c=cell(row,i+3)
+   let shift=String(c?.v??'').trim().toUpperCase()
+   if(c?.f||c?.t==='e'||(shift&&shift!=='-'&&!r.codes.includes(shift)))throw Error('Kiểm tra mã ca tại '+XLSX.utils.encode_cell({r:row,c:i+3})+'. Chỉ dùng mã đã khai báo.')
+   if(!shift)return
+   if(shift==='-')shift=''
+   const oldShift=p.shifts[i]
+   if(shift!==oldShift)changes.push({staff:id,day,oldShift,shift})
+  })
+ }
+ if(!changes.length)throw Error('Không có ca thay đổi. Ô trống giữ nguyên, dấu - xóa ca.')
+ if(changes.length>4000)throw Error('Mỗi lần chỉ nạp tối đa 4.000 thay đổi.')
+ return JSON.stringify(changes)
+}
