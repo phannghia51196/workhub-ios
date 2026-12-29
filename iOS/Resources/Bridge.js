@@ -40,7 +40,7 @@ function demoCrew(now) {
 }
 function signal(query,body,now) {
   const data=JSON.parse(body);
-  const found=(data.ac||[]).filter(a=>query.startsWith('reg/')?normalize(a.r)===normalize(query.slice(4)):normalize(a.flight)===query);
+  const found=(data.ac||[]).filter(a=>query.startsWith('reg/')?normalize(a.r)===normalize(query.slice(4)):flightId(a.flight)===flightId(query));
   const stamp=data.now>1e12?data.now:data.now*1000;
   const delay=Number.isFinite(stamp)?Math.abs(now-stamp):0;
   liveState.set(query,{ac:found.length===1?found[0]:null,at:now,delay});
@@ -78,7 +78,7 @@ function flightsJSON(mode,station,now) {
     const chain=[];
     for(const [idx,f] of g.seq.entries()){
       const start=utc(f.stdDt), end=utc(f.staDt)||start+120*MIN;
-      const tr={dataset:{utc:start,sta:end,reg:f.reg.toUpperCase(),dep:f.dep,arr:f.arr,flt:f.flt}};
+      const tr={dataset:{utc:start,sta:utc(f.staDt)||0,reg:f.reg.toUpperCase(),dep:f.dep,arr:f.arr,flt:f.flt}};
       const original=legKey(f.reg,start,f.flt);
       if (!identities.has(original)) identities.set(original,f);
       const key=identities.get(original)===f ? original : [original,f.dep,f.arr].join('|');
@@ -95,7 +95,7 @@ function flightsJSON(mode,station,now) {
       legs.set(key,{id:key,chain:brief ? chain : null,duty:duties.get(f)||null,number:callsignOf(f.flt).number,reg:f.reg,from:f.dep,to:f.arr,start,end,brief,crew,route,
         status:st.text,kind:st.cls,detail:st.detail||(st.estimate?'Theo lịch':st.live||st.landed?'ADS-B':'Chưa xác nhận'),
         estimate:!!st.estimate,waiting:!!st.waiting,query,target:st.target||callsignOf(f.flt).number,live:!!st.live,
-        eligible:now>=trackingStart(tr,start,prev)&&now<=end+180*MIN,checked:liveState.get(query)?.at||null});
+        eligible:now>=trackingStart(tr,start,prev)&&now<=trackingEnd(end),checked:liveState.get(query)?.at||null});
     }
   }
   return JSON.stringify([...legs.values()].sort((a,b)=>a.start-b.start));

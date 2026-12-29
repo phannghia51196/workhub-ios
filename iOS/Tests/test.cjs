@@ -124,3 +124,30 @@ X.utils.book_append_sheet(org,X.utils.aoa_to_sheet([
 const staff=JSON.parse(ctx.loadRoster(X.write(org,{type:'base64',bookType:'xlsx'}),2026,9)).employees
 assert.deepEqual(staff.map(p=>[p.dept,p.position]),[['PQC','Trưởng ca'],['PQC','Điều phối'],['PQC','Điều phối'],['SGN',null]])
 console.log('Roster departments and positions OK')
+
+// Replay flight 450 with a late arrival, missing signals and different aircraft.
+{
+  ctx.demoCrew(now)
+  const flight=t=>JSON.parse(ctx.flightsJSON('CP','PQC',t)).find(f=>f.number==='450')
+  const {start,end,query}=flight(now)
+  const at=end+20*60000
+  const arrival={r:'VN-A286',flight:'SPQ450',alt_baro:'ground',seen:0,seen_pos:0,lat:37.469101,lon:126.450996}
+  const signal=(changes,t=at)=>{
+    ctx.signal(query,JSON.stringify({now:t,ac:[{...arrival,...changes}]}),t)
+    return flight(t)
+  }
+  assert.equal(flight(start+60000).status,'Dự kiến đang bay')
+  for (const t of [end,end+15*60000,at,end+7*3600000]) {
+    assert.equal(flight(t).status,'Chưa xác nhận đáp')
+    assert.notEqual(flight(t).kind,'done')
+  }
+  for(const changes of [{flight:'SPQ511'},{r:'VN-A970'},{lat:10.17,lon:103.99},{seen_pos:151},{seen:151},{lat:null},{flight:''}])
+    assert.notEqual(signal(changes).kind,'done')
+  assert.equal(signal({alt_baro:8000}).status,'Đang bay')
+  assert.equal(flight(at+151000).status,'Chưa xác nhận đáp')
+  assert.equal(signal({flight:'SPQ0450 ',alt_baro:12000},end+4*3600000).live,true)
+  assert.equal(signal({flight:'9G450',alt_baro:1100},end+4*3600000).status,'Đang bay')
+  assert.equal(signal({},end+4*3600000+60000).status,'Đã đáp')
+  assert.notEqual(signal({alt_baro:8000},end+7*3600000).kind,'done')
+  console.log('PASS flight 450: late, airborne, stale, mismatched, ground at ICN')
+}

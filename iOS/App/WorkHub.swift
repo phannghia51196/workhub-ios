@@ -351,7 +351,7 @@ struct FlightInfo: View {
                     Text(f.detail)
                     if let date=f.checked { Text("Tra ADS-B lúc "+date.vn("HH:mm:ss")).font(.caption) }
                     if let url=f.radar { Link("Xem "+f.target+" trên Flightradar24",destination:url) }
-                    Text("Giờ Việt Nam. Dữ liệu theo lịch là dự kiến. Vị trí mặt đất không xác nhận tàu sẵn sàng.").font(.caption).foregroundStyle(.secondary)
+                    Text("Giờ Việt Nam. Chỉ hiện “Đã đáp” khi ADS-B ghi nhận đúng chuyến trên mặt đất gần sân bay đến.").font(.caption).foregroundStyle(.secondary)
                 }.modifier(SeasonalRows())
                 Section("Các chặng trước · "+f.reg) {
                     if f.route.isEmpty { Text("Không tìm thấy chặng nối").foregroundStyle(.secondary) }
@@ -608,7 +608,7 @@ struct Preferences: View {
                     if !hub.network.isEmpty { Text(hub.network).font(.caption) }
                     Link("adsb.lol · ODbL",destination:URL(string:"https://www.adsb.lol/")!)
                 } footer: {
-                    Text("Khi mở Tổng quan, ứng dụng có thể gửi số đăng ký tàu hoặc số hiệu chuyến để tra cứu. Dữ liệu có thể chậm hoặc thiếu. Trạng thái theo lịch chỉ là dự kiến.")
+                    Text("Khi mở Tổng quan, ứng dụng có thể gửi số đăng ký tàu hoặc số hiệu chuyến để tra cứu. Dữ liệu có thể chậm hoặc thiếu. Giờ đến dự kiến không xác nhận tàu đã đáp.")
                 }.modifier(SeasonalRows())
                 Section {
                     Toggle("Khóa khi rời ứng dụng",isOn:Binding(get:{lock},set:{ enabled in
