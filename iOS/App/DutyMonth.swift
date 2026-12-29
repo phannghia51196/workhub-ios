@@ -350,7 +350,9 @@ struct EditorLogin:View {
 }
 
 struct EditorChange:Decodable {
-    let staff,day,oldShift,shift:String
+    let staff,day,oldShift,shift,name,dept:String
+    let add:Bool
+    var person:String {dept+" · "+name}
 }
 private struct EditorWorkbook:FileDocument {
     static let type=UTType(filenameExtension:"xlsx") ?? .spreadsheet
@@ -373,9 +375,9 @@ private struct EditorTools:View {
     @State private var working=false
     private func source() throws -> String {
         guard let r=hub.scopedRoster,month==String(format:"%04d-%02d",r.year,r.month) else{throw Issue("Tải lịch trước.")}
-        struct Input:Encodable {let employees:[Person];let dates,codes:[String]}
+        struct Input:Encodable {let employees:[Person];let dates,codes,addDepts:[String]}
         let codes=["M","E","HC","C9","NC","HS","HT","SS","ST","PS","PT","PN","PS1","PT1","P","NL","SN","OFF"]+(r.shiftDefs ?? [:]).keys.sorted()
-        let data=try JSONEncoder().encode(Input(employees:r.employees,dates:r.dates,codes:codes))
+        let data=try JSONEncoder().encode(Input(employees:r.employees,dates:r.dates,codes:codes,addDepts:r.addDepts ?? []))
         return String(decoding:data,as:UTF8.self)
     }
     private func run(_ work:@escaping @MainActor () async throws -> Void){
@@ -404,11 +406,14 @@ private struct EditorTools:View {
             confirm=true
         }
     }
+    private var joining:[String] {Set(changes.filter{$0.add}.map{$0.person}).sorted()}
     private var summary:String {
-        let n=Set(changes.map{$0.staff}).count
+        let n=Set(changes.map{$0.person}).count
         let cleared=changes.filter{$0.shift.isEmpty}.count
         let prompt=activate ? " Tạo và lưu token WorkHub cho tài khoản này trong Keychain trên iPhone?":""
-        return String(changes.count)+" ô · "+String(n)+" nhân viên · Xóa "+String(cleared)+" ca."+prompt
+        let note=joining.isEmpty ? "" : "\nThêm nhân viên chưa có mã\n"+joining.joined(separator:"\n")
+        let count=String(changes.count)+" ô · "+String(n)+" nhân viên"
+        return count+" · Xóa "+String(cleared)+" ca."+note+prompt
     }
     var body:some View {
         Section {
@@ -421,7 +426,7 @@ private struct EditorTools:View {
             }.buttonStyle(.borderless).frame(minHeight:44).disabled(working)
             if working {ProgressView()}
         } footer: {
-            Text("Chỉ nạp ca thuộc quyền của bạn. Ô trống giữ nguyên. Nhập dấu - để xóa ca.")
+            Text("Đối chiếu theo bộ phận và họ tên. Có thể để trống mã nhân viên. Ô trống giữ nguyên. Nhập dấu - để xóa ca.")
         }
         .fileExporter(isPresented:$exporting,document:file,contentType:EditorWorkbook.type,defaultFilename:"Lich-mau-"+month){ result in
             if case let .failure(err)=result {hub.message=err.localizedDescription}
@@ -434,7 +439,7 @@ private struct EditorTools:View {
         }
         .alert("Lưu trực tiếp · "+month,isPresented:$confirm){
             Button("Hủy",role:.cancel){}
-            Button(activate ? "Lưu token và lịch":"Lưu lịch"){
+            Button(!joining.isEmpty ? "Xác nhận thêm và lưu" : activate ? "Lưu token và lịch":"Lưu lịch"){
                 run {
                     try await hub.inbox.upload(changes,month:month,user:hub.editorUser,activate:activate)
                     retry += 1

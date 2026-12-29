@@ -105,7 +105,9 @@ function flightsJSON(mode,station,now) {
 
 function scopedExcel(json,base64){
  const r=JSON.parse(json),days=r.dates,people=r.employees.filter(e=>e.canEdit)
- if(!people.length)throw Error('Kỳ này không có nhân viên thuộc quyền sửa của bạn.')
+ const norm=v=>String(v??'').normalize('NFC').trim().replace(/\s+/g,' ').toUpperCase()
+ const addDepts=r.addDepts||[]
+ if(!people.length&&!addDepts.length)throw Error('Kỳ này không có nhân viên thuộc quyền sửa của bạn.')
  const serial=d=>Date.parse(d+'T00:00:00Z')/86400000+25569
  if(!base64){
   const rows=[['Vị trí trực','Mã nhân viên','Họ tên',...days.map(serial)],['','','',...days.map(d=>['CN','T2','T3','T4','T5','T6','T7'][new Date(d+'T00:00:00Z').getUTCDay()])]]
@@ -114,7 +116,7 @@ function scopedExcel(json,base64){
   days.forEach((_,i)=>sheet[XLSX.utils.encode_cell({r:0,c:i+3})].z='dd/mm')
   sheet['!cols']=[{wch:20},{wch:16},{wch:29},...days.map(()=>({wch:8}))]
   XLSX.utils.book_append_sheet(book,sheet,'Lịch trực')
-  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Ô trống giữ nguyên ca. Nhập dấu - để xóa ca.'],['Chỉ điền mã ca vào trang Lịch trực. Không thay đổi mã nhân viên và ngày.'],['Mã ca'],...r.codes.map(c=>[c])]),'Hướng dẫn')
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Ô trống giữ nguyên ca. Nhập dấu - để xóa ca.'],['Đối chiếu theo bộ phận và họ tên. Mã nhân viên có thể bỏ trống. Không đổi ngày.'],['Mã ca'],...r.codes.map(c=>[c])]),'Hướng dẫn')
   return JSON.stringify(XLSX.write(book,{bookType:'xlsx',type:'base64'}))
  }
  const wb=XLSX.read(base64,{type:'base64',cellHTML:false,cellDates:false})
@@ -122,15 +124,23 @@ function scopedExcel(json,base64){
  if(!sheet?.['!ref'])throw Error('File trống.')
  const end=XLSX.utils.decode_range(sheet['!ref']).e
  const cell=(row,col)=>sheet[XLSX.utils.encode_cell({r:row,c:col})]
- if(end.r>5000||end.c!==days.length+2||cell(0,1)?.v!=='Mã nhân viên'||wb.Workbook?.WBProps?.date1904||!days.every((d,i)=>cell(0,i+3)?.v===serial(d)))throw Error('Mẫu sai kỳ hoặc sai cột ngày. Hãy tải mẫu mới.')
+ if(end.r>5000||end.c!==days.length+2||cell(0,2)?.v!=='Họ tên'||wb.Workbook?.WBProps?.date1904||!days.every((d,i)=>cell(0,i+3)?.v===serial(d)))throw Error('Mẫu sai kỳ hoặc sai cột ngày. Hãy tải mẫu mới.')
  const changes=[],seen=new Set()
  for(let row=2;row<=end.r;row++){
-  const id=String(cell(row,1)?.v??'').trim()
-  if(!id&&!days.some((_,i)=>cell(row,i+3)?.v!=null&&cell(row,i+3).v!==''))continue
-  const matches=people.filter(p=>String(p.id)===id)
-  const p=matches[0]
-  if(!id||matches.length!==1||seen.has(id)||p.name!==cell(row,2)?.v)throw Error('Dòng '+(row+1)+' ngoài quyền sửa, trùng hoặc sai nhân viên.')
-  seen.add(id)
+  if(!days.some((_,i)=>cell(row,i+3)?.f||String(cell(row,i+3)?.v??'').trim()))continue
+  const dept=norm(cell(row,0)?.v),name=String(cell(row,2)?.v??'').normalize('NFC').trim().replace(/\s+/g,' ')
+  const label='Dòng '+(row+1)+' · '
+  if(!dept||!name||cell(row,0)?.f||cell(row,2)?.f)throw Error(label+'Kiểm tra bộ phận và họ tên.')
+  const matches=r.employees.filter(p=>norm(p.dept)===dept&&norm(p.name)===norm(name))
+  const k=JSON.stringify([dept,norm(name)])
+  if(matches.length>1||seen.has(k))throw Error(label+'Trùng họ tên trong bộ phận. Hãy đối chiếu lại danh sách.')
+  seen.add(k)
+  const add=matches.length===0
+  const target=addDepts.find(d=>norm(d)===dept)
+  if(add&&!target)throw Error(label+'Tên mới hoặc ngoài quyền thêm nhân viên của bộ phận.')
+  if(!add&&!matches[0].canEdit)throw Error(label+'Ngoài quyền sửa của bạn.')
+  if(add&&(!/^[\p{L}\p{M}\p{N} .-]{2,100}$/u.test(name)||!/\p{L}/u.test(name)))throw Error(label+'Tên nhân viên mới không hợp lệ.')
+  const p=matches[0]||{name,dept:target,id:'',shifts:days.map(()=>'')}
   days.forEach((day,i)=>{
    const c=cell(row,i+3)
    let shift=String(c?.v??'').trim().toUpperCase()
@@ -138,7 +148,7 @@ function scopedExcel(json,base64){
    if(!shift)return
    if(shift==='-')shift=''
    const oldShift=p.shifts[i]
-   if(shift!==oldShift)changes.push({staff:id,day,oldShift,shift})
+   if(shift!==oldShift)changes.push({staff:String(p.id??''),name:p.name,dept:p.dept,add,day,oldShift,shift})
   })
  }
  if(!changes.length)throw Error('Không có ca thay đổi. Ô trống giữ nguyên, dấu - xóa ca.')

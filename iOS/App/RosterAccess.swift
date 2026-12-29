@@ -489,7 +489,7 @@ struct StaffLogin:Decodable,Identifiable {
             try RosterKeychain.save(token,editor:user)
         }
         do {
-            let rows=changes.map { ["day":$0.day,"staff":$0.staff,"shift":$0.shift,"oldShift":$0.oldShift] }
+            let rows:[[String:Any]]=changes.map { ["day":$0.day,"staff":$0.staff,"dept":$0.dept,"name":$0.name,"add":$0.add,"shift":$0.shift,"oldShift":$0.oldShift] }
             _=try await call("uploadShifts",["changes":rows,"month":month,"token":token])
         }catch UploadError.renew {
             try RosterKeychain.remove(editor:user)
@@ -497,7 +497,7 @@ struct StaffLogin:Decodable,Identifiable {
         }
     }
     func change(_ cell:ShiftSelection,_ month:String,_ code:String) async throws {
-        _=try await call("editShift",["month":month,"staff":cell.person.id,"day":cell.date,"oldShift":cell.person.shifts[cell.index],"shift":code])
+        _=try await call("editShift",["month":month,"staff":cell.person.id,"dept":cell.person.dept,"name":cell.person.name,"day":cell.date,"oldShift":cell.person.shifts[cell.index],"shift":code])
     }
     func refresh() async {
         guard ready else{return}

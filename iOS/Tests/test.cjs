@@ -163,7 +163,7 @@ console.log('Roster departments and positions OK')
 {
  const dates=Array.from({length:29},(_,i)=>new Date(Date.UTC(2028,1,26+i)).toISOString().slice(0,10))
  const emp={id:'0008',dept:'DSP PQC',name:'Test',canEdit:true,shifts:dates.map(()=>'M')}
- const input=JSON.stringify({employees:[emp,{...emp,canEdit:false,id:'9999'}],codes:['E','M','X11','OFF'],dates})
+ const input=JSON.stringify({employees:[emp,{...emp,canEdit:false,id:'9999',dept:'Other'}],codes:['E','M','X11','OFF'],dates})
  const book=X.read(JSON.parse(ctx.scopedExcel(input,'')),{type:'base64'})
  const ws=book.Sheets[book.SheetNames[0]]
  assert.equal(ws.B3.v,'0008')
@@ -171,9 +171,15 @@ console.log('Roster departments and positions OK')
  const parse=()=>JSON.parse(ctx.scopedExcel(input,X.write(book,{bookType:'xlsx',type:'base64'})))
  assert.throws(parse,/Không có ca/)
  ws.D3={t:'s',v:'x11'};ws.F3={t:'s',v:'-'}
- assert.deepEqual(parse(),[{staff:'0008',day:dates[0],oldShift:'M',shift:'X11'},{staff:'0008',day:dates[2],oldShift:'M',shift:''}])
+ assert.deepEqual(parse().map(({staff,day,oldShift,shift})=>({staff,day,oldShift,shift})),[{staff:'0008',day:dates[0],oldShift:'M',shift:'X11'},{staff:'0008',day:dates[2],oldShift:'M',shift:''}])
  ws.F3.v='???';assert.throws(parse,/F3/)
- ws.B3.v='9999';assert.throws(parse,/ngoài quyền/)
+ ws.F3.v='-';ws.B3.v='9999';assert.equal(parse()[0].staff,'0008')
+ delete ws.B3;assert.equal(parse()[0].staff,'0008')
+ ws.A3.v='Other';assert.throws(parse,/quyền/)
+ ws.A3.v='DSP PQC';ws.C3.v='New User';assert.throws(parse,/quyền/)
+ const added=JSON.parse(ctx.scopedExcel(JSON.stringify({...JSON.parse(input),addDepts:['DSP PQC']}),X.write(book,{bookType:'xlsx',type:'base64'})))
+ assert.equal(added[0].add,true);assert.equal(added[0].staff,'')
+ assert.equal(added.length,1)
  ws.D1.v++;assert.throws(parse,/sai kỳ/)
  console.log('PASS scoped Excel export, upload, custom codes, employee and period checks')
 }
