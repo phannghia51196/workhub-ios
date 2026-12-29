@@ -550,7 +550,7 @@ function prepareCrewTimes(rows) {
     const [lat,lon] = point;
     return 111.2 * Math.hypot(ac.lat-lat, (ac.lon-lon)*Math.cos(lat*Math.PI/180));
   };
-  const trackingEnd = arr => arr + 360*MIN;
+  const trackingEnd = arr => arr + 180*MIN;
   const flightId = value => normalize(value).replace(/^(?:SPQ|9G)0*(?=[0-9])/, 'SPQ');
   const current = (rec, now, field) => rec && rec.ac && now>=rec.at && Number.isFinite(rec.ac[field]) &&
     rec.ac[field]>=0 && now-rec.at+rec.delay+rec.ac[field]*1000 <= 150000;
@@ -600,6 +600,7 @@ function prepareCrewTimes(rows) {
   }
   const trackingStart = (tr,dep,prior) => prior ? prior.start-180*MIN :
     dep-(registration(tr)?12:3)*60*MIN;
+
   function statusOf(tr, now) {
     const dep = Number(tr.dataset.utc);
     const sta = Number(tr.dataset.sta);
@@ -620,17 +621,17 @@ function prepareCrewTimes(rows) {
       detail:position || scheduledPosition(prior,now)+' · theo lịch',
       estimate:!position,title:rotationTitle(prior)+(position?' · ADS-B: '+position:' · Chưa xác nhận vị trí bằng ADS-B')
     });
-    if (ac && tracking && now<=trackingEnd(arr)) {
+    if (ac && tracking && now<=arr+180*MIN) {
       const ground = ac.alt_baro==='ground';
       const airborne = Number.isFinite(ac.alt_baro);
       const flight = flightId(ac.flight);
-      const same = !!flight && flight===flightId(callsignOf(tr.dataset.flt).callsign);
+      const same = flight===flightId(callsignOf(tr.dataset.flt).callsign);
       const freshPos = current(rec,now,'seen_pos');
       const km = freshPos ? distance(ac,depCode) : NaN;
       const info = 'ADS-B · '+normalize(ac.r)+' · '+(flight||'chưa có số hiệu');
       if (same && airborne && now>=dep-45*MIN)
         return {cls:'air',text:'Đang bay',live:true,title:info+' · '+ac.alt_baro+' ft'};
-      if (same && ground && now>=dep && depCode!==arrCode && freshPos && distance(ac,arrCode)<=5)
+      if (same && ground && now>=dep && freshPos && distance(ac,arrCode)<=5)
         return {cls:'done',text:'Đã đáp',landed:true,title:info+' · Trên mặt đất gần sân bay đến'};
       if (linked && ground && km<=5 && (now>=prior.start || flight==='SPQ'+prior.number)) {
         const matched=flight==='SPQ'+prior.number;
@@ -642,9 +643,9 @@ function prepareCrewTimes(rows) {
         const airport=Object.keys(airports).find(code=>distance(ac,code)<=5);
         return waiting(airport ? 'Đang ở '+airport : 'Cách '+depCode+' '+Math.round(km)+' km');
       }
-      if (prior && airborne && flight==='SPQ'+prior.number && !same && now>=prior.start-45*MIN)
-        return waiting(km<=5?'Đang gần '+depCode:'Đang bay đến '+depCode,prior.number);
       if (linked && airborne && flight && !same) {
+        if (flight==='SPQ'+prior.number)
+          return waiting(km<=5?'Đang gần '+depCode:'Đang bay đến '+depCode,prior.number);
         return waiting('Đang bay · '+flight,/^SPQ[0-9]+$/.test(flight)?flight.slice(3):'');
       }
       if (linked && now<prior.start) return waiting();
@@ -662,16 +663,14 @@ function prepareCrewTimes(rows) {
     }
     if (prior && now<dep) {
       if (!prior.end || now<prior.end) return waiting();
-      return {cls:'idle',text:'Chưa xác nhận đáp',detail:'Chặng trước · '+prior.number,
+      return {cls:'ready',text:'Tàu tại '+depCode,detail:'Từ '+prior.number+' · theo lịch',
         estimate:true,title:'Ước tính theo STA chuyến '+prior.number+' · Chưa xác nhận vị trí tàu'};
     }
     if (prep) return unknown;
     if (now<dep) return {cls:'idle',text:'Chưa đến STD',title:'Chưa xác nhận được vị trí tàu'};
     const title='Ước tính theo crewlist, chưa xác nhận bằng ADS-B'+(sta?'':' · tạm tính 2 giờ bay');
-    // STA is a schedule, never evidence that the aircraft landed.
-    if (now>=arr) return {cls:'idle',text:'Chưa xác nhận đáp',estimate:true,
-      detail:sta?'Đã qua STA':'Thiếu giờ đến',title:'Chưa có tín hiệu mặt đất phù hợp ở sân bay đến'};
-    return {cls:'idle',text:'Dự kiến đang bay',estimate:true,detail:'Theo lịch',title};
+    return now<arr+15*MIN ? {cls:'air',text:'Đang bay',estimate:true,title}
+      : {cls:'idle',text:'Chưa xác nhận đáp',detail:sta?'Đã qua STA':'Thiếu giờ đến',estimate:true,title};
   }
 function buildDaysForMonth(year,month){
   const days=[]; const prev=month===1?{y:year-1,m:12}:{y:year,m:month-1};

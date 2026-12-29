@@ -15,6 +15,7 @@ struct Flight: Codable, Identifiable {
     let duty: PilotDuty?
     let id, number, reg, from, to, status, kind, detail, query, target: String
     let estimate, waiting, eligible, live: Bool
+    let refreshSeconds: Double
     let start, end: Date
     let brief, checked: Date?
     let crew: [String]
@@ -277,10 +278,10 @@ actor Engine {
         defer { syncing = false }
         let rev = revision
         var seen = Set<String>()
-        let due = flights.filter { $0.eligible && Date().timeIntervalSince($0.checked ?? .distantPast) >= 120 }
+        let due = flights.filter { $0.eligible && Date().timeIntervalSince($0.checked ?? .distantPast) >= $0.refreshSeconds }
             .sorted { ($0.checked ?? .distantPast) < ($1.checked ?? .distantPast) }
         for f in due {
-            guard !Task.isCancelled, !locked, tracking, revision == rev, !busy, seen.count < 6 else { break }
+            guard !Task.isCancelled, !locked, tracking, revision == rev, !busy, seen.count < 20 else { break }
             guard seen.insert(f.query).inserted else { continue }
             let path = f.query.hasPrefix("reg/") ? f.query : "callsign/" + f.query
             guard let url = URL(string:"https://api.adsb.lol/v2/" + path) else { continue }

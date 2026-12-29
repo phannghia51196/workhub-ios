@@ -111,9 +111,11 @@ final class RotationPolicy: NSObject, UIApplicationDelegate {
                 else { await hub.syncBRF() }
                 await hub.updateAlerts()
                 while !Task.isCancelled {
+                    let cycleStart = Date()
                     await hub.refresh()
                     if hub.tab < 2 { await hub.updateLive() }
-                    try? await Task.sleep(nanoseconds:30_000_000_000)
+                    let delay = min(30.0, max(1.0, 30.0 + cycleStart.timeIntervalSinceNow))
+                    try? await Task.sleep(nanoseconds:UInt64(delay * 1_000_000_000))
                 }
             }
         }
@@ -270,6 +272,15 @@ struct Dashboard: View {
                         }
                         #endif
                         controls
+                        if !hub.demo {
+                            Toggle(isOn:$hub.tracking) {
+                                Text("Tra cứu ADS-B").font(.subheadline.bold())
+                                Text(hub.tracking ? (hub.network.isEmpty ? "Đang chờ dữ liệu" : hub.network) : "Đang tắt · Chỉ dùng lịch bay. Bật để tra số tàu hoặc số chuyến.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }.onChange(of:hub.tracking) { _,enabled in
+                                if enabled { Task { await hub.updateLive() } }
+                            }
+                        }
                         let cards = visible
                         Text((hub.role == "ALL" ? "Mọi chặng" : "Chặng đầu · BRF") + " (" + String(cards.count) + ")").font(.headline)
                         if cards.isEmpty {

@@ -42,8 +42,9 @@ function signal(query,body,now) {
   const data=JSON.parse(body);
   const found=(data.ac||[]).filter(a=>query.startsWith('reg/')?normalize(a.r)===normalize(query.slice(4)):flightId(a.flight)===flightId(query));
   const stamp=data.now>1e12?data.now:data.now*1000;
-  const delay=Number.isFinite(stamp)?Math.abs(now-stamp):0;
-  liveState.set(query,{ac:found.length===1?found[0]:null,at:now,delay});
+  const delay=Number.isFinite(stamp)?Math.max(0,now-stamp):0;
+  const stale=Number.isFinite(stamp)&&Math.abs(now-stamp)>150000;
+  liveState.set(query,{ac:!stale&&found.length===1?found[0]:null,at:now,delay});
   return 'true';
 }
 // Build before station/search filters so a hidden reassignment still separates groups.
@@ -93,9 +94,10 @@ function flightsJSON(mode,station,now) {
       const brief=idx===0 && mode!=='ALL'?start-brfOffsetMinFor(f.arr)*MIN:null;
       if(legs.has(key)&&!brief)continue;
       legs.set(key,{id:key,chain:brief ? chain : null,duty:duties.get(f)||null,number:callsignOf(f.flt).number,reg:f.reg,from:f.dep,to:f.arr,start,end,brief,crew,route,
-        status:st.text,kind:st.cls,detail:st.detail||(st.estimate?'Theo lịch':st.live||st.landed?'ADS-B':'Chưa xác nhận'),
+        status:st.text,kind:st.cls,detail:st.detail||(st.estimate?'Đến '+f.arr+' · theo lịch':st.live?'Đến '+f.arr+' · ADS-B':st.landed?'Tại '+f.arr+' · ADS-B':'Chưa xác nhận'),
         estimate:!!st.estimate,waiting:!!st.waiting,query,target:st.target||callsignOf(f.flt).number,live:!!st.live,
-        eligible:now>=trackingStart(tr,start,prev)&&now<=trackingEnd(end),checked:liveState.get(query)?.at||null});
+        refreshSeconds:!prev&&now<start-180*MIN?900:120,
+        eligible:!!start&&now>=trackingStart(tr,start,prev)&&now<=trackingEnd(end),checked:liveState.get(query)?.at||null});
     }
   }
   return JSON.stringify([...legs.values()].sort((a,b)=>a.start-b.start));
