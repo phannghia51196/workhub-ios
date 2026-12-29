@@ -405,6 +405,7 @@ struct DutyRequest:Decodable,Identifiable {
 }
 struct StaffLogin:Decodable,Identifiable {
     let user,staff:String
+    let scope:String?
     let active:Int
     var id:String { user }
 }
@@ -448,18 +449,32 @@ struct StaffLogin:Decodable,Identifiable {
         }
         return data
     }
-    func connect(_ password:String) async {
+    func connect(_ password:String,user:String = "admin") async {
         reset()
         do{
             struct Challenge:Decodable { let nonce:String;let salt:Data }
-            let data=try await call("challenge",["user":"admin"])
+            let data=try await call("challenge",["user":user])
             let ch=try JSONDecoder().decode(Challenge.self,from:data)
             let key=try SharedAdmin.derive(password,ch.salt)
-            let msg=Data(("workhub-login:admin:"+ch.nonce).utf8)
+            let msg=Data(("workhub-login:"+user+":"+ch.nonce).utf8)
             let mac=HMAC<SHA256>.authenticationCode(for:msg,using:SymmetricKey(data:key))
-            _=try await call("login",["user":"admin","nonce":ch.nonce,"proof":Data(mac).base64EncodedString()])
+            _=try await call("login",["user":user,"nonce":ch.nonce,"proof":Data(mac).base64EncodedString()])
+            if user != "admin" {
+                struct Identity:Decodable { let user:String;let editor:Bool }
+                let me=try JSONDecoder().decode(Identity.self,from:try await call("me"))
+                guard me.user==user,me.editor else { reset(); throw Issue("Tài khoản chưa được cấp quyền sửa lịch.") }
+            }
             ready=true
         }catch{ self.error=error.localizedDescription }
+    }
+    func schedule(_ month:String) async throws -> Roster {
+        let data=try await call("schedule",["month":month])
+        let r=try JSONDecoder().decode(Roster.self,from:data)
+        guard !r.dates.isEmpty,r.employees.allSatisfy({$0.shifts.count==r.dates.count}) else {throw Issue("Lịch thiếu dữ liệu.")}
+        return r
+    }
+    func change(_ cell:ShiftSelection,_ month:String,_ code:String) async throws {
+        _=try await call("editShift",["month":month,"staff":cell.person.id,"day":cell.date,"oldShift":cell.person.shifts[cell.index],"shift":code])
     }
     func refresh() async {
         guard ready else{return}
@@ -488,9 +503,9 @@ struct StaffLogin:Decodable,Identifiable {
         let data=try await call("users")
         accounts=try JSONDecoder().decode([StaffLogin].self,from:data)
     }
-    func create(_ user:String,_ staff:String,_ pass:String) async throws {
+    func create(_ user:String,_ staff:String,_ pass:String,_ scope:[DutyRule]) async throws {
         let record=try SharedAdmin.make(pass)
-        _=try await call("create",["user":user,"staff":staff,"salt":record.salt.base64EncodedString(),"verifier":record.verifier.base64EncodedString()])
+        _=try await call("create",["user":user,"staff":staff,"editor":!scope.isEmpty,"scope":scope.map{["dept":$0.dept,"position":$0.position]},"salt":record.salt.base64EncodedString(),"verifier":record.verifier.base64EncodedString()])
         try await users()
     }
     func toggle(_ account:StaffLogin) async throws {
@@ -538,7 +553,21 @@ struct StaffLogin:Decodable,Identifiable {
     }
 }
 
+struct DutyRule:Hashable,Decodable {
+    let dept,position:String
+    var title:String { dept+" · "+(position.isEmpty ? "Mọi vị trí":position) }
+}
 struct RequestPanel:View {
+    @State private var restricted=false
+    @State private var selectedRules=Set<DutyRule>()
+    private var rules:[DutyRule] {
+        var result=Set<DutyRule>()
+        for p in hub.roster?.employees ?? [] {
+            result.insert(DutyRule(dept:p.dept,position:""))
+            result.insert(DutyRule(dept:p.dept,position:p.position ?? ""))
+        }
+        return result.sorted{$0.title<$1.title}
+    }
     @EnvironmentObject var hub:Hub
     @ObservedObject var inbox:DutyInbox
     var settings=false
@@ -564,14 +593,28 @@ struct RequestPanel:View {
                     TextField("Tên đăng nhập",text:$user).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Mã nhân viên",text:$staff)
                     SecureField("Mật khẩu từ 12 ký tự",text:$pass)
+                    Toggle("Chỉ lịch trực · được sửa ca",isOn:$restricted)
+                    if restricted {
+                        if rules.isEmpty { Text("Tải lịch để chọn phạm vi.").foregroundStyle(.secondary) }
+                        ForEach(rules,id:\.self){ rule in
+                            Toggle(rule.title,isOn:Binding(get:{selectedRules.contains(rule)},set:{ on in
+                                if on {selectedRules.insert(rule)} else {selectedRules.remove(rule)}
+                            }))
+                        }
+                    }
                     Button("Tạo tài khoản"){run{
-                        try await inbox.create(user.lowercased(),staff,pass)
-                        user="";staff="";pass=""
-                    }}
+                        try await inbox.create(user.lowercased(),staff,pass,restricted ? Array(selectedRules) : [])
+                        user="";staff="";pass="";restricted=false;selectedRules.removeAll()
+                    }}.disabled(restricted && selectedRules.isEmpty)
                 }
                 ForEach(inbox.accounts){a in
                     HStack{
-                        Text(a.user+" · "+a.staff)
+                        VStack(alignment:.leading) {
+                            Text(a.user+" · "+a.staff)
+                            if let raw=a.scope,let rules=try? JSONDecoder().decode([DutyRule].self,from:Data(raw.utf8)) {
+                                Text(rules.map { $0.title }.joined(separator:", ")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                         Spacer()
                         Button(a.active==1 ? "Khóa":"Mở khóa"){run{try await inbox.toggle(a)}}
                     }

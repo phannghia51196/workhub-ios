@@ -54,9 +54,22 @@ final class RotationPolicy: NSObject, UIApplicationDelegate {
                     }.panel().padding(32)
                 } else {
                     TabView(selection:$hub.tab) {
+                        if !hub.editorUser.isEmpty {
+                            ScopedSchedule().tabItem { Label("Lịch trực",systemImage:"calendar") }.tag(2)
+                            NavigationStack {
+                                Form {
+                                    Label(hub.editorUser,systemImage:"person.crop.circle")
+                                    Text("Chỉ được sửa ca trong bộ phận và vị trí được cấp.")
+                                    Button("Đăng xuất",role:.destructive) {
+                                        hub.inbox.reset();hub.scopedRoster=nil;hub.editorUser="";hub.tab=3
+                                    }
+                                }.navigationTitle("Cài đặt")
+                            }.tabItem { Label("Cài đặt",systemImage:"gearshape.fill") }.tag(3)
+                        } else {
                         Dashboard().tabItem { Label("Tổng quan",systemImage:"square.grid.2x2.fill") }.tag(0)
                         Schedule().tabItem { Label("Lịch trực",systemImage:"calendar") }.tag(2)
                         Preferences().tabItem { Label("Cài đặt",systemImage:"gearshape.fill") }.tag(3)
+                        }
                     }
                 }
                 if hub.busy { ProgressView("Đang đọc dữ liệu…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)) }
@@ -90,13 +103,13 @@ final class RotationPolicy: NSObject, UIApplicationDelegate {
             .alert("WorkHub", isPresented:Binding(get:{hub.message != nil},set:{if !$0 {hub.message=nil}})) {
                 Button("Đóng",role:.cancel) {}
             } message:{Text(hub.message ?? "")}
-            .onOpenURL { url in if url.isFileURL { pending=url } }
+            .onOpenURL { url in if hub.editorUser.isEmpty && url.isFileURL { pending=url } }
             .onChange(of:phase) { _,p in
                 if p == .active { day = Festival.today }
                 if p == .background && UserDefaults.standard.bool(forKey:"lock") { hub.locked=true }
             }
-            .task(id:"\(phase)-\(hub.locked)-\(pending?.absoluteString ?? "")") {
-                guard phase == .active, !hub.locked else { return }
+            .task(id:"\(hub.editorUser)-\(phase)-\(hub.locked)-\(pending?.absoluteString ?? "")") {
+                guard phase == .active, !hub.locked,hub.editorUser.isEmpty else { return }
                 if let url=pending {
                     await hub.load(url)
                     pending=nil
@@ -576,6 +589,7 @@ struct Preferences: View {
                 Section("Tài khoản lịch trực") {
                     if !hub.admin {
                         LabeledContent("Khách",value:"Chỉ xem")
+                        NavigationLink("Đăng nhập tài khoản sửa lịch") { EditorLogin(inbox:hub.inbox) }
                         Button("Đăng nhập quản trị") { account = true }
                     } else {
                         Label("admin",systemImage:"person.crop.circle.badge.checkmark")

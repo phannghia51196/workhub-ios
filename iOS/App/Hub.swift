@@ -41,9 +41,15 @@ struct Person: Codable, Identifiable {
     let key: Int
     let name, id, dept: String
     let position: String?
+    var canEdit:Bool? = nil
     var shifts: [String]
 }
+struct ShiftDefinition: Codable {
+    let label,start,end:String
+    let hours:Double
+}
 struct Roster: Codable {
+    var shiftDefs:[String:ShiftDefinition]? = nil
     let year, month: Int
     var employees: [Person]
     let dates: [String]
@@ -106,6 +112,8 @@ actor Engine {
     @Published var showWaiting=false
     @Published var roster: Roster?
     let inbox = DutyInbox()
+    @Published var editorUser = ""
+    @Published var scopedRoster:Roster?
     @Published var admin = false { didSet { if !admin {inbox.reset()} } }
     @Published var hasRosterKey = false
     @Published var dirty = false

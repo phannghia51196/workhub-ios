@@ -91,7 +91,8 @@ private struct ShiftSummary: View {
             guard let i = roster.dates.firstIndex(of:day.vn("yyyy-MM-dd")) else { continue }
             for p in rows {
                 let code = p.code(i).uppercased()
-                guard let hours = DutyCode.hours[code] else { continue }
+                let custom = (roster.shiftDefs?[code]).map { $0.start+"–"+$0.end }
+                guard let hours = DutyCode.hours[code] ?? custom else { continue }
                 let times = hours.split(separator:"–").compactMap { part -> Int? in
                     let fields = part.split(separator:":").compactMap { Int($0) }
                     return fields.count == 2 ? fields[0]*60 + fields[1] : nil
@@ -194,8 +195,9 @@ struct DutyTable: View {
                     .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.6)
                     .frame(width:54,height:rowHeight)
                     .background(DutyCode.color(code).opacity(code.isEmpty ? 0.04 : 0.18))
+                    .opacity(hub.editorUser.isEmpty || p.canEdit == true ? 1 : 0.55)
                     .accessibilityLabel(Text(p.name + ", " + date + ", " + DutyCode.detail(code)))
-                if hub.editable {
+                if hub.editable || (!hub.editorUser.isEmpty && p.canEdit == true) {
                     Button { cell = ShiftSelection(person:p,index:i,date:date) } label: { value.contentShape(Rectangle()) }.buttonStyle(.plain)
                 } else { value }
             }
@@ -291,14 +293,16 @@ struct DutyTable: View {
                 ScrollViewReader { proxy in
                     VStack(alignment:.leading,spacing:8) {
                         HStack {
-                            Label(String(rows.count) + (hub.editable ? " người · Chỉnh sửa" : " người · Chỉ xem"),systemImage:hub.editable ? "pencil" : "lock")
+                            let count = rows.filter { $0.canEdit == true }.count
+                            let detail = hub.editorUser.isEmpty ? (hub.editable ? "Chỉnh sửa" : "Chỉ xem") : "Sửa "+String(count)
+                            Label(String(rows.count)+" người · "+detail,systemImage:hub.editable || count>0 ? "pencil" : "lock")
                             Spacer()
                             if let idx = roster.dates.firstIndex(of:today) {
                                 Button("Hôm nay") { proxy.scrollTo(idx,anchor:.leading) }.buttonStyle(.borderless)
                             }
                         }
                         grid(rows,today,rowHeight:height)
-                        Text(hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
+                        Text(!hub.editorUser.isEmpty ? "Chạm ô để sửa. Các ô mờ chỉ được xem." : hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.onAppear {
                         if let idx = roster.dates.firstIndex(of:today) { proxy.scrollTo(idx,anchor:.leading) }
@@ -309,7 +313,118 @@ struct DutyTable: View {
         .listRowInsets(EdgeInsets(top:6,leading:12,bottom:6,trailing:12))
             }
         }
-        .sheet(item:$cell) { ShiftEditor(cell:$0) }
+        .sheet(item:$cell) { selection in
+            if hub.editorUser.isEmpty { ShiftEditor(cell:selection) }
+            else { ScopedCell(cell:selection,roster:roster) }
+        }
         .sheet(item:$person) { PersonEditor(existing:$0) }
+    }
+}
+
+struct EditorLogin:View {
+    @EnvironmentObject private var hub:Hub
+    @ObservedObject var inbox:DutyInbox
+    @State private var user=""
+    @State private var pass=""
+    var body:some View {
+        Form {
+            TextField("Tên đăng nhập",text:$user).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+            SecureField("Mật khẩu",text:$pass).textContentType(.password)
+            if !inbox.error.isEmpty {Text(inbox.error).foregroundStyle(.red)}
+            Button("Đăng nhập") {
+                let name=user.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+                guard !name.isEmpty,name != "admin",!inbox.working else{return}
+                inbox.working=true
+                Task { @MainActor in
+                    defer {inbox.working=false;pass=""}
+                    await inbox.connect(pass,user:name)
+                    guard inbox.ready,!hub.admin,!hub.locked else{return}
+                    hub.scopedRoster=nil
+                    hub.editorUser=name
+                    hub.tab=2
+                }
+            }.disabled(pass.isEmpty || user.isEmpty || inbox.working)
+        }.navigationTitle("Tài khoản sửa lịch").navigationBarBackButtonHidden(inbox.working)
+    }
+}
+
+struct ScopedSchedule:View {
+    @EnvironmentObject private var hub:Hub
+    @Environment(\.verticalSizeClass) private var size
+    @State private var period=DutyPeriod()
+    @State private var query=""
+    @State private var job=""
+    @State private var searching=false
+    @State private var retry=0
+    @State private var problem=""
+    private var month:String { period.date.vn("yyyy-MM") }
+    private func table(_ r:Roster,_ wide:Bool)->some View {
+        DutyTable(roster:r,wide:wide,query:$query,job:$job,searching:$searching).id(month)
+    }
+    var body:some View {
+        Group {
+            if size == .compact,let r=hub.scopedRoster {
+                table(r,true).toolbar(.hidden,for:.tabBar)
+            } else {
+                List {
+                    PeriodPicker(value:$period,title:hub.editorUser)
+                    if let r=hub.scopedRoster {
+                        table(r,false)
+                    } else if !problem.isEmpty {
+                        Text(problem).foregroundStyle(.secondary)
+                    } else {ProgressView("Đang tải lịch…")}
+                    Button("Tải lại lịch"){retry += 1}
+                }
+            }
+        }.task(id:month+String(retry)){
+            problem="";hub.scopedRoster=nil
+            do {
+                let roster=try await hub.inbox.schedule(month)
+                if !Task.isCancelled { hub.scopedRoster=roster }
+            }catch{ if !Task.isCancelled {problem=error.localizedDescription} }
+        }
+    }
+}
+
+private struct ScopedCell:View {
+    @EnvironmentObject private var hub:Hub
+    @Environment(\.dismiss) private var dismiss
+    let cell:ShiftSelection
+    let roster:Roster
+    @State private var code=""
+    @State private var problem=""
+    @State private var saving=false
+    private var choices:[String] {
+        ["M","E","HC","C9","NC","HS","HT","SS","ST","PS","PT","PN","PS1","PT1","OFF","P","NL","SN"] + (roster.shiftDefs ?? [:]).keys.sorted()
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section(cell.person.name+" · "+cell.date) {
+                    Picker("Ca mới",selection:$code) {
+                        Text("Trống").tag("")
+                        ForEach(choices,id:\.self){ v in Text(v+" · "+(roster.shiftDefs?[v]?.label ?? DutyCode.detail(v))).tag(v) }
+                    }
+                    if !problem.isEmpty {Text(problem).foregroundStyle(.red)}
+                    Button("Lưu thay đổi") {
+                        saving=true
+                        Task { @MainActor in
+                            defer {saving=false}
+                            do {
+                                let month=String(format:"%04d-%02d",roster.year,roster.month)
+                                try await hub.inbox.change(cell,month,code)
+                                if hub.scopedRoster?.dates == roster.dates, let i=hub.scopedRoster?.employees.firstIndex(where:{$0.key==cell.person.key && $0.id==cell.person.id}) {
+                                    hub.scopedRoster?.employees[i].shifts[cell.index]=code
+                                }
+                                dismiss()
+                            } catch {problem=error.localizedDescription}
+                        }
+                    }.disabled(code==cell.person.shifts[cell.index] || cell.person.canEdit != true)
+                }
+            }.disabled(saving).interactiveDismissDisabled(saving)
+            .navigationTitle("Chỉnh ca").navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.cancellationAction){Button("Hủy"){dismiss()}.disabled(saving)}}
+            .onAppear{code=cell.person.shifts[cell.index]}
+        }
     }
 }
