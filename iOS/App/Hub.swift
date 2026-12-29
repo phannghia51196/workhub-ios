@@ -113,6 +113,21 @@ actor Engine {
     @Published var showWaiting=false
     @Published var roster: Roster?
     let inbox = DutyInbox()
+    @Published var guest = false
+    var needsLogin:Bool { !admin && !guest && editorUser.isEmpty }
+    func showLogin() {
+        guard !dirty,!busy else{return}
+        admin=false
+        guest=false
+        editorUser=""
+        scopedRoster=nil
+        roster=nil
+        originalRoster=nil
+        rosterSHA=nil
+        hasRosterKey=false
+        message=nil
+        tab=0
+    }
     @Published var editorUser = ""
     @Published var scopedRoster:Roster?
     @Published var admin = false { didSet { if !admin {inbox.reset()} } }

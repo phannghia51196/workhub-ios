@@ -52,24 +52,18 @@ final class RotationPolicy: NSObject, UIApplicationDelegate {
                         Text("WorkHub").font(.largeTitle.bold())
                         Button("Mở khóa") { Task { await hub.unlock() } }.buttonStyle(.borderedProminent)
                     }.panel().padding(32)
-                } else {
+                } else if hub.needsLogin {
+                    AdminForm(changing:false)
+                } else if hub.admin {
                     TabView(selection:$hub.tab) {
-                        if !hub.editorUser.isEmpty {
-                            ScopedSchedule().tabItem { Label("Lịch trực",systemImage:"calendar") }.tag(2)
-                            NavigationStack {
-                                Form {
-                                    Label(hub.editorUser,systemImage:"person.crop.circle")
-                                    Text("Chỉ được sửa ca trong bộ phận và vị trí được cấp.")
-                                    Button("Đăng xuất",role:.destructive) {
-                                        hub.inbox.reset();hub.scopedRoster=nil;hub.editorUser="";hub.tab=3
-                                    }
-                                }.navigationTitle("Cài đặt")
-                            }.tabItem { Label("Cài đặt",systemImage:"gearshape.fill") }.tag(3)
-                        } else {
                         Dashboard().tabItem { Label("Tổng quan",systemImage:"square.grid.2x2.fill") }.tag(0)
                         Schedule().tabItem { Label("Lịch trực",systemImage:"calendar") }.tag(2)
                         Preferences().tabItem { Label("Cài đặt",systemImage:"gearshape.fill") }.tag(3)
-                        }
+                    }
+                } else {
+                    TabView(selection:$hub.tab) {
+                        ScopedSchedule().tabItem { Label("Lịch trực",systemImage:"calendar") }.tag(2)
+                        ScheduleSettings().tabItem { Label("Cài đặt",systemImage:"gearshape.fill") }.tag(3)
                     }
                 }
                 if hub.busy { ProgressView("Đang đọc dữ liệu…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)) }
@@ -89,8 +83,8 @@ final class RotationPolicy: NSObject, UIApplicationDelegate {
                     do { try await Task.sleep(nanoseconds:30_000_000_000) } catch { return }
                 }
             }
-            .task(id:"\(phase)-\(hub.locked)-\(autoCheck)-\(handoff)") {
-                guard phase == .active, !hub.locked, autoCheck else { return }
+            .task(id:"\(hub.admin)-\(phase)-\(hub.locked)-\(autoCheck)-\(handoff)") {
+                guard hub.admin, phase == .active, !hub.locked, autoCheck else { return }
                 await updates.check()
                 guard !Task.isCancelled, autoCheck, handoff, !hub.locked, !hub.busy, !hub.dirty,
                       phase == .active, let latest = updates.available,
@@ -103,13 +97,14 @@ final class RotationPolicy: NSObject, UIApplicationDelegate {
             .alert("WorkHub", isPresented:Binding(get:{hub.message != nil},set:{if !$0 {hub.message=nil}})) {
                 Button("Đóng",role:.cancel) {}
             } message:{Text(hub.message ?? "")}
-            .onOpenURL { url in if hub.editorUser.isEmpty && url.isFileURL { pending=url } }
+            .onChange(of:hub.admin) { _,signedIn in if !signedIn { pending=nil } }
+            .onOpenURL { url in if hub.admin && url.isFileURL { pending=url } }
             .onChange(of:phase) { _,p in
                 if p == .active { day = Festival.today }
                 if p == .background && UserDefaults.standard.bool(forKey:"lock") { hub.locked=true }
             }
-            .task(id:"\(hub.editorUser)-\(phase)-\(hub.locked)-\(pending?.absoluteString ?? "")") {
-                guard phase == .active, !hub.locked,hub.editorUser.isEmpty else { return }
+            .task(id:"\(hub.admin)-\(phase)-\(hub.locked)-\(pending?.absoluteString ?? "")") {
+                guard phase == .active, !hub.locked,hub.admin else { return }
                 if let url=pending {
                     await hub.load(url)
                     pending=nil
@@ -574,11 +569,39 @@ struct Schedule: View {
     }
 }
 
+private struct AppearanceOptions:View {
+    @AppStorage("palette") private var palette=0
+    var body:some View {
+                Section("Giao diện") {
+                    Picker("Chủ đề",selection:$palette) {
+                        Text("Tự động").tag(0)
+                        Text("Sáng").tag(1)
+                        Text("Tối").tag(2)
+                    }.pickerStyle(.segmented)
+                }.modifier(SeasonalRows())
+    }
+}
+private struct ScheduleSettings:View {
+    @EnvironmentObject private var hub:Hub
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if hub.guest {
+                        Button {hub.showLogin()} label:{Label("Đăng nhập",systemImage:"person.crop.circle")}
+                    } else {
+                        Label(hub.editorUser,systemImage:"person.crop.circle")
+                        Button("Đăng xuất",role:.destructive){hub.showLogin()}
+                    }
+                }.modifier(SeasonalRows())
+                AppearanceOptions()
+            }.navigationTitle("Cài đặt").modifier(SeasonalScreen())
+        }
+    }
+}
 struct Preferences: View {
-    @State private var account = false
     @State private var password = false
     @EnvironmentObject var hub: Hub
-    @AppStorage("palette") var palette = 0
     @AppStorage("lock") var lock = false
     @State private var confirm = false
     @State private var showGallery = false
@@ -587,16 +610,10 @@ struct Preferences: View {
             Form {
                 SectionScene()
                 Section("Tài khoản lịch trực") {
-                    if !hub.admin {
-                        LabeledContent("Khách",value:"Chỉ xem")
-                        NavigationLink("Đăng nhập tài khoản sửa lịch") { EditorLogin(inbox:hub.inbox) }
-                        Button("Đăng nhập quản trị") { account = true }
-                    } else {
                         Label("admin",systemImage:"person.crop.circle.badge.checkmark")
                         Button("Đổi mật khẩu admin") { password = true }
-                        Button("Đăng xuất",role:.destructive) { hub.admin = false; hub.hasRosterKey = false }.disabled(hub.dirty || hub.busy)
+                        Button("Đăng xuất",role:.destructive) { hub.showLogin() }.disabled(hub.dirty || hub.busy)
                         if hub.dirty { Text("Lưu hoặc hủy thay đổi trước khi đăng xuất.").font(.caption) }
-                    }
                 }.modifier(SeasonalRows())
                 if hub.admin {
                     Section("Quản trị") {
@@ -621,13 +638,7 @@ struct Preferences: View {
                     Text("Nhắc chặng đầu theo sân bay và nhóm đã chọn khi bật. Mọi chặng dùng CP / FO. Nhắc riêng đã đặt được giữ nguyên.").font(.caption).foregroundStyle(.secondary)
                     Link("Cài đặt thông báo iPhone",destination:URL(string:UIApplication.openNotificationSettingsURLString)!)
                 }.modifier(SeasonalRows())
-                Section("Giao diện") {
-                    Picker("Chủ đề",selection:$palette) {
-                        Text("Tự động").tag(0)
-                        Text("Sáng").tag(1)
-                        Text("Tối").tag(2)
-                    }.pickerStyle(.segmented)
-                }.modifier(SeasonalRows())
+                AppearanceOptions()
                 Section {
                     Toggle("Tra cứu ADS-B",isOn:$hub.tracking)
                     if !hub.network.isEmpty { Text(hub.network).font(.caption) }
@@ -644,7 +655,6 @@ struct Preferences: View {
                 Button("Xem bộ sưu tập chủ đề") { showGallery = true }.modifier(SeasonalRows())
                 UpdateSettings()
             }.modifier(SeasonalScreen()).navigationTitle("Cài đặt")
-            .sheet(isPresented:$account) { AdminForm(changing:false) }
             .sheet(isPresented:$password) { AdminForm(changing:true) }
             .sheet(isPresented:$showGallery) { HolidayGallery() }
             .confirmationDialog("Xóa dữ liệu WorkHub?",isPresented:$confirm,titleVisibility:.visible) {

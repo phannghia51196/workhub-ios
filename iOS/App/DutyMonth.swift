@@ -196,9 +196,9 @@ struct DutyTable: View {
                     .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.6)
                     .frame(width:54,height:rowHeight)
                     .background(DutyCode.color(code).opacity(code.isEmpty ? 0.04 : 0.18))
-                    .opacity(hub.editorUser.isEmpty || p.canEdit == true ? 1 : 0.55)
+                    .opacity(!hub.inbox.canEditRoster || p.canEdit == true ? 1 : 0.55)
                     .accessibilityLabel(Text(p.name + ", " + date + ", " + DutyCode.detail(code)))
-                if hub.editable || (!hub.editorUser.isEmpty && p.canEdit == true) {
+                if hub.editable || (!hub.guest && hub.inbox.canEditRoster && !hub.editorUser.isEmpty && p.canEdit == true) {
                     Button { cell = ShiftSelection(person:p,index:i,date:date) } label: { value.contentShape(Rectangle()) }.buttonStyle(.plain)
                 } else { value }
             }
@@ -279,7 +279,7 @@ struct DutyTable: View {
                 }.pickerStyle(.menu)
             }
             if searching {
-                TextField("Tìm tên hoặc mã trong nhóm", text:$query).autocorrectionDisabled()
+                TextField(hub.guest ? "Tìm tên trong nhóm" : "Tìm tên hoặc mã trong nhóm", text:$query).autocorrectionDisabled()
             }
             if !rows.isEmpty {
                 TimelineView(.everyMinute) { tick in
@@ -295,7 +295,7 @@ struct DutyTable: View {
                     VStack(alignment:.leading,spacing:8) {
                         HStack {
                             let count = rows.filter { $0.canEdit == true }.count
-                            let detail = hub.editorUser.isEmpty ? (hub.editable ? "Chỉnh sửa" : "Chỉ xem") : "Sửa "+String(count)
+                            let detail = (hub.editorUser.isEmpty || !hub.inbox.canEditRoster) ? (hub.editable ? "Chỉnh sửa" : "Chỉ xem") : "Sửa "+String(count)
                             Label(String(rows.count)+" người · "+detail,systemImage:hub.editable || count>0 ? "pencil" : "lock")
                             Spacer()
                             if let idx = roster.dates.firstIndex(of:today) {
@@ -303,7 +303,7 @@ struct DutyTable: View {
                             }
                         }
                         grid(rows,today,rowHeight:height)
-                        Text(!hub.editorUser.isEmpty ? "Chạm ô để sửa. Các ô mờ chỉ được xem." : hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
+                        Text(hub.inbox.canEditRoster && !hub.editorUser.isEmpty ? "Chạm ô để sửa. Các ô mờ chỉ được xem." : hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.onAppear {
                         if let idx = roster.dates.firstIndex(of:today) { proxy.scrollTo(idx,anchor:.leading) }
@@ -315,37 +315,10 @@ struct DutyTable: View {
             }
         }
         .sheet(item:$cell) { selection in
-            if hub.editorUser.isEmpty { ShiftEditor(cell:selection) }
-            else { ScopedCell(cell:selection,roster:roster) }
+            if hub.editable { ShiftEditor(cell:selection) }
+            else if !hub.guest && hub.inbox.canEditRoster { ScopedCell(cell:selection,roster:roster) }
         }
         .sheet(item:$person) { PersonEditor(existing:$0) }
-    }
-}
-
-struct EditorLogin:View {
-    @EnvironmentObject private var hub:Hub
-    @ObservedObject var inbox:DutyInbox
-    @State private var user=""
-    @State private var pass=""
-    var body:some View {
-        Form {
-            TextField("Tên đăng nhập",text:$user).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-            SecureField("Mật khẩu",text:$pass).textContentType(.password)
-            if !inbox.error.isEmpty {Text(inbox.error).foregroundStyle(.red)}
-            Button("Đăng nhập") {
-                let name=user.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-                guard !name.isEmpty,name != "admin",!inbox.working else{return}
-                inbox.working=true
-                Task { @MainActor in
-                    defer {inbox.working=false;pass=""}
-                    await inbox.connect(pass,user:name)
-                    guard inbox.ready,!hub.admin,!hub.locked else{return}
-                    hub.scopedRoster=nil
-                    hub.editorUser=name
-                    hub.tab=2
-                }
-            }.disabled(pass.isEmpty || user.isEmpty || inbox.working)
-        }.navigationTitle("Tài khoản sửa lịch").navigationBarBackButtonHidden(inbox.working)
     }
 }
 
@@ -468,8 +441,12 @@ struct ScopedSchedule:View {
                 table(r,true).toolbar(.hidden,for:.tabBar)
             } else {
                 List {
-                    PeriodPicker(value:$period,title:hub.editorUser)
-                    EditorTools(month:month,retry:$retry).id(month)
+                    PeriodPicker(value:$period,title:hub.guest ? "Lịch trực":hub.editorUser)
+                    if hub.guest || !hub.inbox.canEditRoster {
+                        Button { retry += 1 } label:{ Label("Tải lại lịch",systemImage:"arrow.clockwise") }
+                    } else {
+                        EditorTools(month:month,retry:$retry).id(month)
+                    }
                     if let r=hub.scopedRoster {
                         table(r,false)
                     } else if !problem.isEmpty {
@@ -480,8 +457,8 @@ struct ScopedSchedule:View {
         }.task(id:month+String(retry)){
             problem="";hub.scopedRoster=nil
             do {
-                let roster=try await hub.inbox.schedule(month)
-                if !Task.isCancelled { hub.scopedRoster=roster }
+                let roster=try await hub.inbox.schedule(month,guest:hub.guest)
+                if !Task.isCancelled && !hub.needsLogin && !hub.admin { hub.scopedRoster=roster }
             }catch{ if !Task.isCancelled {problem=error.localizedDescription} }
         }
     }

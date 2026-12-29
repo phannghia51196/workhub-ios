@@ -229,6 +229,9 @@ struct AdminForm: View {
     @EnvironmentObject private var hub:Hub
     @Environment(\.dismiss) private var dismiss
     let changing:Bool
+    @State private var username = ""
+    private var user:String { changing ? "admin":username.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() }
+    private var isAdmin:Bool { user=="admin" }
     @State private var setup = false
     @State private var password = ""
     @State private var fresh = ""
@@ -241,13 +244,28 @@ struct AdminForm: View {
     var body:some View {
         NavigationStack {
             Form {
+                if !changing {
+                    VStack(spacing:8) {
+                        Image("Logo").resizable().scaledToFit().frame(width:64,height:64)
+                            .background(.white,in:RoundedRectangle(cornerRadius:16))
+                            .clipShape(RoundedRectangle(cornerRadius:16)).accessibilityHidden(true)
+                        Text("WorkHub").font(.largeTitle.bold())
+                        Text("Sun PhuQuoc Airways").font(.subheadline).foregroundStyle(.secondary)
+                    }.frame(maxWidth:.infinity).listRowBackground(Color.clear)
+                }
                 Section {
-                    Label("admin",systemImage:"person.crop.circle.badge.checkmark")
-                        .font(.title2.bold()).foregroundStyle(.teal)
-                    Text("Tài khoản chung cho PC và iPhone").foregroundStyle(.secondary).font(.subheadline)
-                }.modifier(SeasonalRows())
-                Section {
-                    SecureField(change ? "Mật khẩu hiện tại" : "Mật khẩu admin",text:$password).textContentType(.password)
+                    if !changing {
+                        HStack {
+                            Image(systemName:"person").foregroundStyle(.secondary)
+                            TextField("Tên đăng nhập",text:$username)
+                                .textContentType(.username).textInputAutocapitalization(.never)
+                                .autocorrectionDisabled().disabled(setup)
+                        }
+                    }
+                    HStack {
+                        Image(systemName:"lock").foregroundStyle(.secondary)
+                        SecureField(change ? "Mật khẩu hiện tại" : "Mật khẩu",text:$password).textContentType(.password)
+                    }
                     if change {
                         SecureField("Mật khẩu mới · ít nhất 12 ký tự",text:$fresh).textContentType(.newPassword)
                         SecureField("Nhập lại mật khẩu mới",text:$again).textContentType(.newPassword)
@@ -255,11 +273,13 @@ struct AdminForm: View {
                 } footer: {
                     if change { Text("Chỉ để trống mật khẩu hiện tại khi tạo lần đầu. Mật khẩu mới áp dụng từ lần đăng nhập tiếp theo trên cả hai thiết bị.") }
                 }
+                if isAdmin && (!stored || change || !problem.isEmpty) {
                 Section {
                     SecureField(stored ? "Để trống để dùng mã đã lưu" : "Mã GitHub cho workhub-data",text:$token)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                 } header: { Text("GitHub · phannghia51196") }
                 footer: { Text("Mã cần quyền Contents đọc và ghi. Sau khi đăng nhập, mã được lưu trong Keychain trên iPhone này.") }
+                }
                 if !problem.isEmpty { Text(problem).foregroundStyle(.red).font(.subheadline) }
                 Section {
                     Button { Task { await submit() } } label: {
@@ -269,16 +289,34 @@ struct AdminForm: View {
                             Spacer()
                         }
                     }.buttonStyle(.borderedProminent).tint(.teal)
-                    if !changing {
+                    .disabled(user.isEmpty || (!change && password.isEmpty))
+                    if !changing && isAdmin {
                         Button(setup ? "Quay lại đăng nhập" : "Tạo / đổi mật khẩu") {
                             setup.toggle(); fresh = ""; again = ""; problem = ""
                         }
-                        Button("Tiếp tục xem với tư cách khách") { dismiss() }
                     }
+                }.modifier(SeasonalRows())
+                if !changing && !setup {
+                    Button {
+                        guard !waiting,!hub.locked else{return}
+                        hub.inbox.reset()
+                        hub.scopedRoster=nil
+                        hub.tab=2
+                        hub.guest=true
+                    } label:{
+                        Label("Chỉ xem lịch với tư cách khách",systemImage:"calendar")
+                            .font(.headline).frame(maxWidth:.infinity,minHeight:44)
+                    }.buttonStyle(.bordered).listRowBackground(Color.clear)
                 }
             }.disabled(waiting).modifier(SeasonalScreen())
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(change ? "Mật khẩu chung" : "Đăng nhập").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Đóng") { dismiss() }.disabled(waiting) } }
+            .toolbar {
+                if changing {
+                    ToolbarItem(placement:.cancellationAction) { Button("Đóng") { dismiss() }.disabled(waiting) }
+                }
+            }
+            .onChange(of:username){_,_ in problem="";token=""}
             .onAppear { stored = (try? RosterKeychain.read()) != nil }
         }.interactiveDismissDisabled(waiting)
     }
@@ -288,6 +326,17 @@ struct AdminForm: View {
         defer { waiting = false }
         problem = ""
         do {
+            if !isAdmin {
+                let name=user
+                guard !name.isEmpty,!change else{return}
+                await hub.inbox.connect(password,user:name)
+                guard !hub.locked else{hub.inbox.reset();return}
+                guard hub.inbox.ready else{problem=hub.inbox.error;return}
+                hub.scopedRoster=nil
+                hub.tab=2
+                hub.editorUser=name
+                return
+            }
             if change && (fresh != again || fresh == password || fresh.isEmpty) {
                 throw Issue("Mật khẩu mới phải khác mật khẩu cũ và khớp với lần nhập lại.")
             }
@@ -298,13 +347,14 @@ struct AdminForm: View {
             guard !hub.locked else { return }
             await hub.inbox.connect(change ? fresh : password)
             guard !hub.locked else{hub.inbox.reset();return}
+            if !changing {hub.tab=0}
             hub.admin = true
             do {
                 try RosterKeychain.save(key)
                 if change { hub.message = "Đã lưu mật khẩu chung cho PC và iPhone." }
             } catch { hub.message = "Đăng nhập thành công nhưng chưa lưu được mã GitHub." }
             hub.refreshKeyStatus()
-            dismiss()
+            if changing {dismiss()}
         } catch { problem = error.localizedDescription }
     }
 }
@@ -417,11 +467,13 @@ struct StaffLogin:Decodable,Identifiable {
     @Published var error = ""
     @Published var working = false
     @Published var ready = false
+    private(set) var canEditRoster=false
     private var cookie = ""
     private let base = "https://workhub-shifts.phannghia51196.workers.dev"
     private let session = URLSession(configuration:.ephemeral)
     func reset(){
         ready=false
+        canEditRoster=false
         cookie=""
         accounts=[]
         pending=[]
@@ -465,13 +517,14 @@ struct StaffLogin:Decodable,Identifiable {
             if user != "admin" {
                 struct Identity:Decodable { let user:String;let editor:Bool }
                 let me=try JSONDecoder().decode(Identity.self,from:try await call("me"))
-                guard me.user==user,me.editor else { reset(); throw Issue("Tài khoản chưa được cấp quyền sửa lịch.") }
+                guard me.user==user else { reset(); throw Issue("Phiên đăng nhập không hợp lệ.") }
+                canEditRoster=me.editor
             }
             ready=true
         }catch{ self.error=error.localizedDescription }
     }
-    func schedule(_ month:String) async throws -> Roster {
-        let data=try await call("schedule",["month":month])
+    func schedule(_ month:String,guest:Bool = false) async throws -> Roster {
+        let data=try await call(guest ? "guestSchedule":"schedule",["month":month])
         let r=try JSONDecoder().decode(Roster.self,from:data)
         guard !r.dates.isEmpty,r.employees.allSatisfy({$0.shifts.count==r.dates.count}) else {throw Issue("Lịch thiếu dữ liệu.")}
         return r
