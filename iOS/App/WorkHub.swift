@@ -69,6 +69,13 @@ final class RotationPolicy: NSObject, UIApplicationDelegate {
                 }
             }
             .environmentObject(updates)
+            .task(id:"requests-\(phase)-\(hub.admin)-\(hub.locked)") {
+                guard phase == .active, hub.admin, !hub.locked else{return}
+                while !Task.isCancelled {
+                    await hub.inbox.refresh()
+                    do { try await Task.sleep(nanoseconds:30_000_000_000) } catch { return }
+                }
+            }
             .task(id:"\(phase)-\(hub.locked)-\(autoCheck)-\(handoff)") {
                 guard phase == .active, !hub.locked, autoCheck else { return }
                 await updates.check()
@@ -504,7 +511,7 @@ struct Schedule: View {
                 ToolbarItem(placement:.topBarTrailing) {
                     if !hub.admin {
                         Button { login = true } label: { Label("Đăng nhập",systemImage:"person.crop.circle") }
-                    } else { Text("Admin").font(.caption.bold()).foregroundStyle(.teal) }
+                    } else { InboxLink(inbox:hub.inbox) }
                 }
                 if let event = Festival.active(day) {
                     ToolbarItem(placement:.principal) {
@@ -530,7 +537,7 @@ struct Schedule: View {
             .sheet(isPresented:$saving) { SaveRosterForm(period:period.date) }
             .sheet(isPresented:$leave) {
                 NavigationStack {
-                    List { ShiftPortal(admin:hub.admin); if hub.admin { LeaveActions(period:$offPeriod) } }
+                    List { if hub.admin { LeaveActions(period:$offPeriod) } else { ShiftPortal(admin:false) } }
                         .navigationTitle("Đăng ký OFF").navigationBarTitleDisplayMode(.inline)
                         .toolbar { Button("Đóng") { leave = false } }
                 }
@@ -566,7 +573,12 @@ struct Preferences: View {
                         if hub.dirty { Text("Lưu hoặc hủy thay đổi trước khi đăng xuất.").font(.caption) }
                     }
                 }.modifier(SeasonalRows())
-                ShiftPortal(admin:hub.admin)
+                if hub.admin {
+                    Section("Quản trị") {
+                        NavigationLink("Tài khoản con"){RequestPanel(inbox:hub.inbox,settings:true)}
+                        NavigationLink("Thông báo yêu cầu"){RequestPanel(inbox:hub.inbox)}
+                    }
+                } else {ShiftPortal(admin:false)}
                 if hub.admin { GitHubKeySettings() }
                 Section("Thông báo BRF") {
                     Toggle("Tự động nhắc trước BRF",isOn:Binding(get:{ hub.automatic },set:{ value in
@@ -722,5 +734,17 @@ private struct ShiftPortal: View {
         } header: { Text("Cổng ca trực") }
           footer: { Text("Chỉ dùng địa chỉ do quản trị viên cung cấp. Đăng nhập trong trình duyệt bằng tài khoản ca trực, không nhập mã GitHub.") }
           .modifier(SeasonalRows())
+    }
+}
+
+private struct InboxLink: View {
+    @ObservedObject var inbox:DutyInbox
+    var body:some View{
+        NavigationLink {RequestPanel(inbox:inbox)} label:{
+            HStack(spacing:4){
+                Image(systemName:inbox.pending.isEmpty ? "bell":"bell.badge.fill")
+                Text(inbox.pending.isEmpty ? "Admin":String(inbox.pending.count)).font(.caption.bold())
+            }
+        }.accessibilityLabel("Thông báo yêu cầu")
     }
 }

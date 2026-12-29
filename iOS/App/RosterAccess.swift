@@ -294,6 +294,8 @@ struct AdminForm: View {
             let access = try await RosterAccess.login(key)
             try await access.authenticate(password,new:change ? fresh : nil)
             guard !hub.locked else { return }
+            await hub.inbox.connect(change ? fresh : password)
+            guard !hub.locked else{hub.inbox.reset();return}
             hub.admin = true
             do {
                 try RosterKeychain.save(key)
@@ -392,5 +394,207 @@ struct GitHubKeySettings: View {
             editing = false
             problem = ""
         } catch { problem = error.localizedDescription }
+    }
+}
+
+import CryptoKit
+import UserNotifications
+
+struct DutyRequest:Decodable,Identifiable {
+    let id,user,staff,day,shift,oldShift,status,note:String
+}
+struct StaffLogin:Decodable,Identifiable {
+    let user,staff:String
+    let active:Int
+    var id:String { user }
+}
+@MainActor final class DutyInbox:ObservableObject {
+    @Published var pending:[DutyRequest] = []
+    @Published var accounts:[StaffLogin] = []
+    @Published var error = ""
+    @Published var working = false
+    @Published var ready = false
+    private var cookie = ""
+    private let base = "https://workhub-shifts.phannghia51196.workers.dev"
+    private let session = URLSession(configuration:.ephemeral)
+    func reset(){
+        ready=false
+        cookie=""
+        accounts=[]
+        pending=[]
+        error=""
+    }
+    private func call(_ action:String,_ fields:[String:Any]=[:]) async throws -> Data {
+        let startCookie=cookie
+        var req=URLRequest(url:URL(string:base+"/api")!)
+        req.httpMethod="POST"
+        req.httpShouldHandleCookies=false
+        req.setValue(base,forHTTPHeaderField:"Origin")
+        req.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        if !cookie.isEmpty { req.setValue(cookie,forHTTPHeaderField:"Cookie") }
+        var payload=fields
+        payload["action"]=action
+        req.httpBody=try JSONSerialization.data(withJSONObject:payload)
+        let (data,response)=try await session.data(for:req)
+        guard let http=response as? HTTPURLResponse,startCookie==cookie else { throw Issue("Phiên đã thay đổi.") }
+        guard http.statusCode==200 else {
+            let message=(try? JSONDecoder().decode([String:String].self,from:data))?["error"]
+            throw Issue(message?.isEmpty == false ? message! : "Đăng nhập lại để xem yêu cầu.")
+        }
+        if action=="login" {
+            guard let value=http.value(forHTTPHeaderField:"Set-Cookie")?.components(separatedBy:";").first,
+                  value.hasPrefix("__Host-wh=") else { throw Issue("Không nhận được phiên yêu cầu.") }
+            cookie=value
+        }
+        return data
+    }
+    func connect(_ password:String) async {
+        reset()
+        do{
+            struct Challenge:Decodable { let nonce:String;let salt:Data }
+            let data=try await call("challenge",["user":"admin"])
+            let ch=try JSONDecoder().decode(Challenge.self,from:data)
+            let key=try SharedAdmin.derive(password,ch.salt)
+            let msg=Data(("workhub-login:admin:"+ch.nonce).utf8)
+            let mac=HMAC<SHA256>.authenticationCode(for:msg,using:SymmetricKey(data:key))
+            _=try await call("login",["user":"admin","nonce":ch.nonce,"proof":Data(mac).base64EncodedString()])
+            ready=true
+        }catch{ self.error=error.localizedDescription }
+    }
+    func refresh() async {
+        guard ready else{return}
+        do{
+            let data=try await call("list")
+            let rows=try JSONDecoder().decode([DutyRequest].self,from:data).filter{$0.status=="Chờ xử lý"}
+            guard ready,!Task.isCancelled else{return}
+            pending=rows
+            let defaults=UserDefaults.standard
+            let seen=Set(defaults.stringArray(forKey:"requests.notified") ?? [])
+            let fresh=rows.filter{!seen.contains($0.id)}
+            if let item=fresh.first {
+                let center=UNUserNotificationCenter.current()
+                if (try? await center.requestAuthorization(options:[.alert,.sound]))==true && ready {
+                    let content=UNMutableNotificationContent()
+                    content.title="WorkHub · \(fresh.count) yêu cầu mới"
+                    content.body="\(item.user) · \(item.day) · \(item.oldShift.isEmpty ? "Trống" : item.oldShift) → \(item.shift)"
+                    content.sound = .default
+                    try await center.add(UNNotificationRequest(identifier:"duty-"+item.id,content:content,trigger:nil))
+                }
+            }
+            defaults.set(rows.map(\.id),forKey:"requests.notified")
+        }catch{if ready && !Task.isCancelled {self.error=error.localizedDescription}}
+    }
+    func users() async throws {
+        let data=try await call("users")
+        accounts=try JSONDecoder().decode([StaffLogin].self,from:data)
+    }
+    func create(_ user:String,_ staff:String,_ pass:String) async throws {
+        let record=try SharedAdmin.make(pass)
+        _=try await call("create",["user":user,"staff":staff,"salt":record.salt.base64EncodedString(),"verifier":record.verifier.base64EncodedString()])
+        try await users()
+    }
+    func toggle(_ account:StaffLogin) async throws {
+        _=try await call("toggle",["user":account.user,"active":account.active==0])
+        try await users()
+    }
+    func review(_ row:DutyRequest,_ accept:Bool,_ hub:Hub) async throws {
+        guard hub.admin,!hub.locked,!hub.dirty,!hub.busy else{throw Issue("Lưu hoặc hủy sửa lịch trước khi duyệt.")}
+        hub.busy=true
+        defer { hub.busy=false }
+        _=try await call("claim",["id":row.id])
+        do{
+            if accept{
+                let fmt=DateFormatter()
+                fmt.locale=Locale(identifier:"en_US_POSIX")
+                fmt.timeZone=TimeZone(identifier:"Asia/Ho_Chi_Minh")
+                fmt.dateFormat="yyyy-MM-dd"
+                guard let day=fmt.date(from:row.day),let token=try hub.savedRosterKey() else{throw Issue("Kiểm tra ngày và mã GitHub.")}
+                let period=day.addingTimeInterval((Int(day.vn("dd")) ?? 0) >= 26 ? 7*86400 : 0)
+                let (bytes,sha)=try await RosterAccess.read(period,token:token)
+                var r=try JSONDecoder().decode(Roster.self,from:bytes)
+                let matches=r.employees.indices.filter{r.employees[$0].id.trimmingCharacters(in:.whitespaces)==row.staff}
+                guard matches.count==1,let i=matches.first,let j=r.dates.firstIndex(of:row.day),
+                      r.employees[i].shifts.indices.contains(j),
+                      [row.shift,row.oldShift].contains(r.employees[i].shifts[j]),
+                      String(format:"%04d/%02d",r.year,r.month)==period.vn("yyyy/MM") else{throw Issue("Ca đã thay đổi hoặc sai mã nhân viên. Hãy kiểm tra lại lịch.")}
+                var revision=sha
+                if r.employees[i].shifts[j] != row.shift {
+                    r.employees[i].shifts[j]=row.shift
+                    let access=try await RosterAccess.login(token)
+                    guard hub.admin,!hub.locked else{throw Issue("Phiên đã khóa.")}
+                    revision=try await access.write(r,sha:sha)
+                }
+                if hub.roster?.year==r.year && hub.roster?.month==r.month {
+                    hub.roster=r;hub.originalRoster=r;hub.rosterSHA=revision
+                }
+            }
+            _=try await call("resolve",["id":row.id,"status":accept ? "Đã xử lý":"Từ chối"])
+        }catch{
+            _=try? await call("release",["id":row.id])
+            throw error
+        }
+        _=try? await call("release",["id":row.id])
+        await refresh()
+    }
+}
+
+struct RequestPanel:View {
+    @EnvironmentObject var hub:Hub
+    @ObservedObject var inbox:DutyInbox
+    var settings=false
+    @State private var user=""
+    @State private var staff=""
+    @State private var pass=""
+    @State private var selected:DutyRequest?
+    @State private var accept=false
+    private func run(_ block:@escaping @MainActor () async throws -> Void){
+        Task { @MainActor in
+            guard !inbox.working else{return}
+            inbox.working=true
+            defer{inbox.working=false}
+            inbox.error=""
+            do{try await block()}catch{inbox.error=error.localizedDescription}
+        }
+    }
+    var body:some View{
+        Form {
+            if !inbox.error.isEmpty {Text(inbox.error).foregroundStyle(.red)}
+            if settings {
+                Section("Tạo tài khoản con"){
+                    TextField("Tên đăng nhập",text:$user).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Mã nhân viên",text:$staff)
+                    SecureField("Mật khẩu từ 12 ký tự",text:$pass)
+                    Button("Tạo tài khoản"){run{
+                        try await inbox.create(user.lowercased(),staff,pass)
+                        user="";staff="";pass=""
+                    }}
+                }
+                ForEach(inbox.accounts){a in
+                    HStack{
+                        Text(a.user+" · "+a.staff)
+                        Spacer()
+                        Button(a.active==1 ? "Khóa":"Mở khóa"){run{try await inbox.toggle(a)}}
+                    }
+                }
+            }else{
+                if inbox.pending.isEmpty && inbox.ready {Text("Chưa có yêu cầu chờ duyệt.")}
+                ForEach(inbox.pending){row in
+                    Section(row.user+" · "+row.staff){
+                        Text(row.day+" · "+(row.oldShift.isEmpty ? "Trống":row.oldShift)+" → "+row.shift)
+                        if !row.note.isEmpty {Text(row.note)}
+                        HStack{
+                            Button("Duyệt"){accept=true;selected=row}
+                            Spacer()
+                            Button("Từ chối",role:.destructive){accept=false;selected=row}
+                        }.buttonStyle(.borderless)
+                    }
+                }
+            }
+        }.disabled(inbox.working)
+        .navigationTitle(settings ? "Tài khoản con":"Thông báo")
+        .task{if settings{run{try await inbox.users()}}else{await inbox.refresh()}}
+        .alert(item:$selected){row in
+            Alert(title:Text(accept ? "Duyệt và lưu lịch?":"Từ chối yêu cầu?"),message:Text(row.user+" · "+row.day+" → "+row.shift),primaryButton:.default(Text("Xác nhận")){run{try await inbox.review(row,accept,hub)}},secondaryButton:.cancel(Text("Hủy")))
+        }
     }
 }

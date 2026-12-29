@@ -104,7 +104,8 @@ actor Engine {
     @Published var message: String?
     @Published var showWaiting=false
     @Published var roster: Roster?
-    @Published var admin = false
+    let inbox = DutyInbox()
+    @Published var admin = false { didSet { if !admin {inbox.reset()} } }
     @Published var hasRosterKey = false
     @Published var dirty = false
     var originalRoster: Roster?
