@@ -695,7 +695,7 @@ private struct UpdateSettings: View {
 @MainActor private final class WorkHubUpdates: ObservableObject {
     let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
     let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
-    private let site = URL(string:"https://workhub-iphone.feycob64.chatgpt.site/")!
+    private let site = URL(string:"https://workhub.phannghia51196.workers.dev/")!
     @Published var checking = false
     @Published var status = ""
     @Published var available: String?
