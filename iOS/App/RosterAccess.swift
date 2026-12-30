@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Security
 
 import CommonCrypto
@@ -225,6 +226,32 @@ extension Hub {
     }
 }
 
+struct AirlineLogo: View {
+    private static let artwork: UIImage? = {
+        if let url = Bundle.main.url(forResource:"Logo",withExtension:"png"),
+           let image = UIImage(contentsOfFile:url.path) { return image }
+        return UIImage(named:"Icon-60") ?? UIImage(named:"Logo")
+    }()
+    var body: some View {
+        Group {
+            if let artwork = Self.artwork {
+                Image(uiImage:artwork).renderingMode(.original).resizable().scaledToFit()
+            } else {
+                VStack(spacing:2) {
+                    Image(systemName:"sun.max.fill").font(.title).foregroundStyle(.orange)
+                    Text("SUN PHUQUOC").font(.system(size:11,weight:.heavy)).foregroundStyle(.red)
+                    Text("AIRWAYS").font(.system(size:9,weight:.bold)).foregroundStyle(.red)
+                }
+            }
+        }
+        .frame(width:102,height:102)
+        .background(Color.white,in:RoundedRectangle(cornerRadius:22))
+        .clipShape(RoundedRectangle(cornerRadius:22))
+        .shadow(color:.black.opacity(0.08),radius:10,y:4)
+        .accessibilityLabel("Sun PhuQuoc Airways")
+    }
+}
+
 struct AdminForm: View {
     @EnvironmentObject private var hub:Hub
     @Environment(\.dismiss) private var dismiss
@@ -246,9 +273,7 @@ struct AdminForm: View {
             Form {
                 if !changing {
                     VStack(spacing:8) {
-                        Image("Logo").resizable().scaledToFit().frame(width:64,height:64)
-                            .background(.white,in:RoundedRectangle(cornerRadius:16))
-                            .clipShape(RoundedRectangle(cornerRadius:16)).accessibilityHidden(true)
+                        AirlineLogo()
                         Text("WorkHub").font(.largeTitle.bold())
                         Text("Sun PhuQuoc Airways").font(.subheadline).foregroundStyle(.secondary)
                     }.frame(maxWidth:.infinity).listRowBackground(Color.clear)

@@ -12,6 +12,8 @@ fi
 app="$dir/WorkHub.app"
 mkdir -p "$app"
 cp Info.plist Resources/* "$app/"
+test -s "$app/Logo.png"
+cmp Resources/Logo.png "$app/Logo.png"
 sips -z 120 120 Resources/Logo.png --out "$app/Icon-60@2x.png"
 sips -z 180 180 Resources/Logo.png --out "$app/Icon-60@3x.png"
 plutil -lint "$app/Info.plist"

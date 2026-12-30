@@ -156,7 +156,7 @@ struct DutyTable: View {
     let wide:Bool
     @Binding var query:String
     @ScaledMetric(relativeTo:.caption) private var height: CGFloat = 38
-    @AppStorage("schedule.department") private var selection = ""
+    @Binding var selection:String
     @Binding var job:String
     @Binding var searching:Bool
     private let labels = ["DM":"Duty Manager","HDQ":"DSP HDQ","ASST":"DSP ASST HDQ","SGN":"DSP SGN","PQC":"DSP PQC"]
@@ -165,11 +165,11 @@ struct DutyTable: View {
     }
     private var department: String {
         if departments.contains(selection) { return selection }
-        return departments.first { $0 == "PQC" || $0 == "DSP PQC" } ?? departments.first ?? ""
+        return ""
     }
     private var members: [Person] {
         let current = department
-        return roster.employees.filter { $0.dept == current }
+        return roster.employees.filter { current.isEmpty || $0.dept == current }
     }
     private var jobs: [String] {
         Array(Set(members.compactMap { $0.position }.filter { !$0.isEmpty })).sorted()
@@ -209,8 +209,11 @@ struct DutyTable: View {
             VStack(alignment:.leading,spacing:2) {
                 Text("Nhân viên").bold().frame(height:height)
                 ForEach(rows,id:\.key) { p in
-                    let label = Text(p.name.isEmpty ? p.id : p.name)
-                        .fontWeight(.medium).lineLimit(3).minimumScaleFactor(0.7)
+                    let label = VStack(alignment:.leading,spacing:1) {
+                        Text(p.name.isEmpty ? p.id : p.name).fontWeight(.medium).lineLimit(2).minimumScaleFactor(0.7)
+                        Text([labels[p.dept] ?? p.dept,p.position ?? ""].filter { !$0.isEmpty }.joined(separator:" · "))
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                    }
                         .frame(width:104,height:rowHeight,alignment:.leading)
                         .background(Color.secondary.opacity(0.065))
                     if hub.editable {
@@ -261,6 +264,7 @@ struct DutyTable: View {
                 job=""
                 query=""
             })) {
+                Text("Tất cả bộ phận").tag("")
                 ForEach(departments,id:\.self) { d in
                     Text(labels[d] ?? d).tag(d)
                 }
@@ -272,9 +276,9 @@ struct DutyTable: View {
                 } label: { Image(systemName:searching ? "xmark.circle" : "magnifyingglass").frame(width:44,height:44) }
                     .buttonStyle(.borderless).accessibilityLabel(searching ? "Đóng tìm kiếm" : "Tìm nhân viên")
             }
-            if !jobs.isEmpty {
-                Picker("Chức vụ",selection:$job) {
-                    Text("Tất cả").tag("")
+            Group {
+                Picker("Vị trí",selection:$job) {
+                    Text("Tất cả vị trí").tag("")
                     ForEach(jobs,id:\.self) { title in Text(title).tag(title) }
                 }.pickerStyle(.menu)
             }
@@ -427,13 +431,14 @@ struct ScopedSchedule:View {
     @Environment(\.verticalSizeClass) private var size
     @State private var period=DutyPeriod()
     @State private var query=""
+    @State private var selectedDepartment=""
     @State private var job=""
     @State private var searching=false
     @State private var retry=0
     @State private var problem=""
     private var month:String { period.date.vn("yyyy-MM") }
     private func table(_ r:Roster,_ wide:Bool)->some View {
-        DutyTable(roster:r,wide:wide,query:$query,job:$job,searching:$searching).id(month)
+        DutyTable(roster:r,wide:wide,query:$query,selection:$selectedDepartment,job:$job,searching:$searching).id(month)
     }
     var body:some View {
         Group {

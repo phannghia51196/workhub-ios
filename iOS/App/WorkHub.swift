@@ -48,7 +48,7 @@ final class RotationPolicy: NSObject, UIApplicationDelegate {
                         PaintedSky(event:event,motion:true).ignoresSafeArea()
                     }
                     VStack(spacing:20) {
-                        Image(systemName:"lock.shield.fill").font(.system(size:54)).foregroundStyle(holiday?.tint ?? accent)
+                        AirlineLogo()
                         Text("WorkHub").font(.largeTitle.bold())
                         Button("Mở khóa") { Task { await hub.unlock() } }.buttonStyle(.borderedProminent)
                     }.panel().padding(32)
@@ -425,10 +425,11 @@ struct Schedule: View {
     @State private var leave = false
     @State private var offPeriod = DutyPeriod()
     @State private var query = ""
+    @State private var selectedDepartment = ""
     @State private var job = ""
     @State private var searching = false
     private func table(_ roster:Roster) -> some View {
-        DutyTable(roster:roster,wide:wide,query:$query,job:$job,searching:$searching).id(period.date)
+        DutyTable(roster:roster,wide:wide,query:$query,selection:$selectedDepartment,job:$job,searching:$searching).id(period.date)
     }
     private var wideActions: some View {
         HStack(spacing:16) {
