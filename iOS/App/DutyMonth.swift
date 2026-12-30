@@ -75,12 +75,26 @@ private extension Person {
     func code(_ index: Int) -> String { shifts.indices.contains(index) ? shifts[index] : "" }
 }
 
+private struct DutyGroup<Element>: Identifiable {
+    let id: String
+    let items: [Element]
+}
+private func dutyGroups<Element>(_ input:[Element],by field:(Element)->String) -> [DutyGroup<Element>] {
+    var seen = Set<String>()
+    let groups = Dictionary(grouping:input,by:field)
+    return input.map(field).filter { seen.insert($0).inserted }.map { DutyGroup(id:$0,items:groups[$0] ?? []) }
+}
+private func dutyDepartment(_ name:String) -> String {
+    let names = ["DM":"Duty Manager","HDQ":"DSP HDQ","ASST":"DSP ASST HDQ","SGN":"DSP SGN","PQC":"DSP PQC"]
+    return names[name] ?? (name.isEmpty ? "Chưa có bộ phận" : name)
+}
+
 private struct ShiftSummary: View {
     let roster: Roster
     let rows: [Person]
     let now: Date
     private struct Slot {
-        let name, code: String
+        let name, code, dept, position: String
         let start, end: Date
     }
     private var slots: [Slot] {
@@ -93,7 +107,7 @@ private struct ShiftSummary: View {
             for p in rows {
                 let code = p.code(i).uppercased()
                 let custom = (roster.shiftDefs?[code]).map { $0.start+"–"+$0.end }
-                guard let hours = DutyCode.hours[code] ?? custom else { continue }
+                guard let hours = custom ?? DutyCode.hours[code] else { continue }
                 let times = hours.split(separator:"–").compactMap { part -> Int? in
                     let fields = part.split(separator:":").compactMap { Int($0) }
                     return fields.count == 2 ? fields[0]*60 + fields[1] : nil
@@ -102,49 +116,89 @@ private struct ShiftSummary: View {
                 let start = day.addingTimeInterval(Double(times[0]*60))
                 let end = day.addingTimeInterval(Double((times[1] + (times[1] <= times[0] ? 1440 : 0))*60))
                 if end > now && start <= now.addingTimeInterval(86400) {
-                    result.append(Slot(name:p.name.isEmpty ? p.id : p.name,code:code,start:start,end:end))
+                    result.append(Slot(name:p.name.isEmpty ? p.id : p.name,code:code,dept:p.dept,position:p.position ?? "",start:start,end:end))
                 }
             }
         }
         return result.sorted { $0.start < $1.start }
     }
-    private func timing(_ list:[Slot]) -> String {
-        guard let item = list.first else { return "" }
-        if item.start > now { return item.start.vn("dd/MM HH:mm") }
-        return list.allSatisfy { $0.end == item.end } ? "đến " + item.end.vn("HH:mm") : "Nhiều ca"
+    private enum Panel: String, Identifiable {
+        case active = "Đang trực", next = "Sắp vào ca"
+        var id: String { rawValue }
     }
-    private func line(_ title:String, _ list:[Slot], _ tint:Color, _ empty:String) -> some View {
-        DisclosureGroup {
-            ForEach(list.indices,id:\.self) { index in
-                let item = list[index]
-                HStack {
-                    Text(item.name)
-                    Spacer()
-                    Text(item.code + " · " + item.start.vn("HH:mm") + "–" + item.end.vn("HH:mm"))
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }.font(.caption)
-            }
-            if list.isEmpty { Text(empty).font(.caption).foregroundStyle(.secondary) }
-        } label: {
-            VStack(alignment:.leading,spacing:3) {
-                HStack {
+    @State private var panel:Panel?
+    private func tile(_ mode:Panel,_ items:[Slot],_ tint:Color) -> some View {
+        let count = Set(items.map(\.dept)).count
+        let hint = items.first.map { item in
+            (mode == .active ? "Đến " : "Từ ") + time(mode == .active ? item.end : item.start)
+        } ?? (mode == .active ? "Không có ca" : "Chưa có ca trong 24 giờ")
+        return Button { panel = mode } label: {
+            VStack(alignment:.leading,spacing:5) {
+                HStack(spacing:5) {
                     Circle().fill(tint).frame(width:7,height:7)
-                    Text(title + " · " + String(list.count)).font(.subheadline.bold())
-                    Spacer()
-                    Text(timing(list)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(mode.rawValue).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.76)
+                    Spacer(minLength:2)
+                    Text(String(items.count)).font(.headline.monospacedDigit()).foregroundStyle(tint)
                 }
-                Text(list.isEmpty ? empty : list.map { $0.name }.joined(separator:" · "))
-                    .font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                Text(count > 0 ? "\(count) bộ phận" : "Trong kỳ đã tải").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing:2) {
+                    Text(hint).font(.caption.monospacedDigit()).lineLimit(2).minimumScaleFactor(0.8)
+                    Spacer(minLength:0)
+                    if count > 0 { Image(systemName:"chevron.right").font(.caption2).foregroundStyle(tint) }
+                }
+            }.padding(10).frame(maxWidth:.infinity,alignment:.leading)
+             .background(tint.opacity(0.09),in:RoundedRectangle(cornerRadius:13))
+        }.buttonStyle(.plain).disabled(items.isEmpty)
+    }
+    private func time(_ t:Date) -> String {
+        t.vn(DutyPeriod.calendar.isDate(t,inSameDayAs:now) ? "HH:mm" : "dd/MM HH:mm")
+    }
+    private func detail(_ mode:Panel,_ items:[Slot]) -> some View {
+        NavigationStack {
+            List {
+                ForEach(dutyGroups(items,by:{ $0.dept })) { unit in
+                    Section {
+                        ForEach(dutyGroups(unit.items,by:{ $0.position })) { job in
+                            VStack(alignment:.leading,spacing:9) {
+                                Text(job.id.isEmpty ? "Chưa phân vị trí" : job.id)
+                                    .font(.caption.bold()).foregroundStyle(.secondary)
+                                ForEach(job.items.indices,id:\.self) { idx in
+                                    let slot = job.items[idx]
+                                    HStack {
+                                        VStack(alignment:.leading,spacing:4) {
+                                            Text(slot.name).font(.subheadline.weight(.medium))
+                                            Text(time(slot.start)+" – "+time(slot.end))
+                                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Text(slot.code).font(.caption.bold()).padding(7)
+                                            .background(DutyCode.color(slot.code).opacity(0.16),in:RoundedRectangle(cornerRadius:8))
+                                    }
+                                }
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text(dutyDepartment(unit.id)).bold()
+                            Spacer()
+                            Text("\(unit.items.count) ca")
+                        }.textCase(nil).foregroundStyle(.primary)
+                    }
+                }
             }
+            .navigationTitle(mode.rawValue+" · "+String(items.count))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Đóng"){panel=nil} } }
         }
     }
     var body: some View {
         let all = slots
         let current = all.filter { $0.start <= now }.sorted { $0.end < $1.end }
-        let next = all.first { $0.start > now }?.start
-        let upcoming = all.filter { $0.start == (next ?? .distantFuture) }
-        line("Đang trực",current,.teal,"Không có ca trong dữ liệu đã tải")
-        line("Sắp vào ca",upcoming,.orange,"Không có giờ vào ca trong 24 giờ tới ở kỳ này")
+        let upcoming = all.filter { $0.start > now }
+        HStack(alignment:.top,spacing:8) {
+            tile(.active,current,.teal)
+            tile(.next,upcoming,.orange)
+        }.sheet(item:$panel) { mode in detail(mode,mode == .active ? current : upcoming) }
     }
 }
 
@@ -182,7 +236,7 @@ struct DutyTable: View {
             return match && (query.isEmpty || text.localizedStandardContains(query))
         }
     }
-    private func column(_ i: Int, _ rows: [Person], _ today: String, rowHeight:CGFloat) -> some View {
+    private func column(_ i: Int, _ units: [DutyGroup<Person>], _ today: String, rowHeight:CGFloat) -> some View {
         let date = roster.dates[i]
         let active = date == today
         let label = String(date.suffix(2)) + "/" + String(date.dropFirst(5).prefix(2))
@@ -190,7 +244,9 @@ struct DutyTable: View {
             Text(label).bold().frame(width:54,height:height)
                 .background(active ? Color.teal : Color.secondary.opacity(0.12))
                 .foregroundStyle(active ? Color.white : Color.primary)
-            ForEach(rows,id:\.key) { p in
+            ForEach(units) { unit in
+                Color.blue.opacity(0.12).frame(width:54,height:band).accessibilityHidden(true)
+                ForEach(unit.items,id:\.key) { p in
                 let code = p.code(i)
                 let value = Text(code.isEmpty ? "–" : code)
                     .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.6)
@@ -201,40 +257,54 @@ struct DutyTable: View {
                 if hub.editable || (!hub.guest && hub.inbox.canEditRoster && !hub.editorUser.isEmpty && p.canEdit == true) {
                     Button { cell = ShiftSelection(person:p,index:i,date:date) } label: { value.contentShape(Rectangle()) }.buttonStyle(.plain)
                 } else { value }
+                }
             }
         }.overlay(Rectangle().stroke(active ? Color.teal : Color.clear)).id(i)
     }
+    private var band:CGFloat { max(30,height * 0.8) }
     private func grid(_ rows:[Person], _ today:String, rowHeight:CGFloat) -> some View {
-        HStack(alignment:.top,spacing:4) {
+        let units = dutyGroups(rows,by:{ $0.dept }).map { group in
+            DutyGroup(id:group.id,items:dutyGroups(group.items,by:{ $0.position ?? "" }).flatMap { $0.items })
+        }
+        return HStack(alignment:.top,spacing:4) {
             VStack(alignment:.leading,spacing:2) {
                 Text("Nhân viên").bold().frame(height:height)
-                ForEach(rows,id:\.key) { p in
+                ForEach(units) { unit in
+                    HStack(spacing:3) {
+                        Text(dutyDepartment(unit.id)).bold().lineLimit(2).minimumScaleFactor(0.7)
+                        Spacer(minLength:0)
+                        Text(String(unit.items.count)).font(.caption2.monospacedDigit())
+                    }.padding(.horizontal,5).frame(width:112,height:band)
+                        .background(Color.blue.opacity(0.12))
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(unit.items,id:\.key) { p in
                     let label = VStack(alignment:.leading,spacing:1) {
                         Text(p.name.isEmpty ? p.id : p.name).fontWeight(.medium).lineLimit(2).minimumScaleFactor(0.7)
-                        Text([labels[p.dept] ?? p.dept,p.position ?? ""].filter { !$0.isEmpty }.joined(separator:" · "))
+                        Text((p.position ?? "").isEmpty ? "Chưa phân vị trí" : (p.position ?? ""))
                             .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                     }
-                        .frame(width:104,height:rowHeight,alignment:.leading)
+                        .frame(width:112,height:rowHeight,alignment:.leading)
                         .background(Color.secondary.opacity(0.065))
                     if hub.editable {
                         Button { person = p } label: { label.contentShape(Rectangle()) }.buttonStyle(.plain)
                     } else { label }
+                    }
                 }
-            }.frame(width:104,alignment:.leading)
+            }.frame(width:112,alignment:.leading)
             ScrollView(.horizontal) {
                 LazyHStack(alignment:.top,spacing:2) {
                     ForEach(roster.dates.indices,id:\.self) { i in
-                        column(i,rows,today,rowHeight:rowHeight)
+                        column(i,units,today,rowHeight:rowHeight)
                     }
                 }
             }
         }.font(.caption).monospacedDigit()
-            .frame(height:height + CGFloat(rows.count) * (rowHeight + 2))
+            .frame(height:height + CGFloat(rows.count) * (rowHeight + 2) + CGFloat(units.count) * (band + 2))
     }
     private func landscape(_ rows:[Person], _ today:String) -> some View {
         GeometryReader { geo in
             let count = CGFloat(max(1,rows.count))
-            let available = geo.size.height - height - 2 * count
+            let available = geo.size.height - height - 2 * count - CGFloat(Set(rows.map(\.dept)).count) * (band + 2)
             let rowHeight = max(max(44, height), available / count)
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
@@ -306,7 +376,7 @@ struct DutyTable: View {
                                 Button("Hôm nay") { proxy.scrollTo(idx,anchor:.leading) }.buttonStyle(.borderless)
                             }
                         }
-                        grid(rows,today,rowHeight:height)
+                        grid(rows,today,rowHeight:max(48,height))
                         Text(hub.inbox.canEditRoster && !hub.editorUser.isEmpty ? "Chạm ô để sửa. Các ô mờ chỉ được xem." : hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.onAppear {
