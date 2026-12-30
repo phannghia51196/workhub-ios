@@ -130,6 +130,7 @@ actor Engine {
     }
     @Published var editorUser = ""
     @Published var scopedRoster:Roster?
+    @Published var adminName = "admin"
     @Published var admin = false { didSet { if !admin {inbox.reset()} } }
     @Published var hasRosterKey = false
     @Published var dirty = false

@@ -231,7 +231,7 @@ struct AdminForm: View {
     let changing:Bool
     @State private var username = ""
     private var user:String { changing ? "admin":username.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() }
-    private var isAdmin:Bool { user=="admin" }
+    private var isAdmin:Bool { user=="admin" || user=="backup" }
     @State private var setup = false
     @State private var password = ""
     @State private var fresh = ""
@@ -259,7 +259,7 @@ struct AdminForm: View {
                             Image(systemName:"person").foregroundStyle(.secondary)
                             TextField("Tên đăng nhập",text:$username)
                                 .textContentType(.username).textInputAutocapitalization(.never)
-                                .autocorrectionDisabled().disabled(setup)
+                                .autocorrectionDisabled().disabled(setup || waiting)
                         }
                     }
                     HStack {
@@ -290,7 +290,7 @@ struct AdminForm: View {
                         }
                     }.buttonStyle(.borderedProminent).tint(.teal)
                     .disabled(user.isEmpty || (!change && password.isEmpty))
-                    if !changing && isAdmin {
+                    if !changing && user=="admin" {
                         Button(setup ? "Quay lại đăng nhập" : "Tạo / đổi mật khẩu") {
                             setup.toggle(); fresh = ""; again = ""; problem = ""
                         }
@@ -326,8 +326,9 @@ struct AdminForm: View {
         defer { waiting = false }
         problem = ""
         do {
+            let name = user
+            let change = self.change
             if !isAdmin {
-                let name=user
                 guard !name.isEmpty,!change else{return}
                 await hub.inbox.connect(password,user:name)
                 guard !hub.locked else{hub.inbox.reset();return}
@@ -343,11 +344,21 @@ struct AdminForm: View {
             var key = RosterAccess.cleanKey(token)
             if key.isEmpty { key = try RosterKeychain.read() ?? "" }
             let access = try await RosterAccess.login(key)
-            try await access.authenticate(password,new:change ? fresh : nil)
-            guard !hub.locked else { return }
-            await hub.inbox.connect(change ? fresh : password)
+            if name=="backup" {
+                guard !change else { throw Issue("Hãy đăng nhập lại.") }
+                await hub.inbox.connect(password,user:name)
+                guard hub.inbox.ready,hub.inbox.verifiedAdmin else {
+                    problem=hub.inbox.error.isEmpty ? "Tài khoản chưa được cấp quyền quản trị." : hub.inbox.error
+                    return
+                }
+            } else {
+                try await access.authenticate(password,new:change ? fresh : nil)
+            }
+            guard !hub.locked else { hub.inbox.reset();return }
+            if name=="admin" { await hub.inbox.connect(change ? fresh : password) }
             guard !hub.locked else{hub.inbox.reset();return}
             if !changing {hub.tab=0}
+            hub.adminName = name
             hub.admin = true
             do {
                 try RosterKeychain.save(key)
@@ -467,12 +478,14 @@ struct StaffLogin:Decodable,Identifiable {
     @Published var error = ""
     @Published var working = false
     @Published var ready = false
+    private(set) var verifiedAdmin=false
     private(set) var canEditRoster=false
     private var cookie = ""
     private let base = "https://workhub-shifts.phannghia51196.workers.dev"
     private let session = URLSession(configuration:.ephemeral)
     func reset(){
         ready=false
+        verifiedAdmin=false
         canEditRoster=false
         cookie=""
         accounts=[]
@@ -515,9 +528,10 @@ struct StaffLogin:Decodable,Identifiable {
             let mac=HMAC<SHA256>.authenticationCode(for:msg,using:SymmetricKey(data:key))
             _=try await call("login",["user":user,"nonce":ch.nonce,"proof":Data(mac).base64EncodedString()])
             if user != "admin" {
-                struct Identity:Decodable { let user:String;let editor:Bool }
+                struct Identity:Decodable { let user:String;let editor:Bool;let admin:Bool }
                 let me=try JSONDecoder().decode(Identity.self,from:try await call("me"))
                 guard me.user==user else { reset(); throw Issue("Phiên đăng nhập không hợp lệ.") }
+                verifiedAdmin=me.admin
                 canEditRoster=me.editor
             }
             ready=true

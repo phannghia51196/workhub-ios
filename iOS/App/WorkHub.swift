@@ -610,7 +610,7 @@ struct Preferences: View {
             Form {
                 SectionScene()
                 Section("Tài khoản lịch trực") {
-                        Label("admin",systemImage:"person.crop.circle.badge.checkmark")
+                        Label(hub.adminName,systemImage:"person.crop.circle.badge.checkmark")
                         Button("Đổi mật khẩu admin") { password = true }
                         Button("Đăng xuất",role:.destructive) { hub.showLogin() }.disabled(hub.dirty || hub.busy)
                         if hub.dirty { Text("Lưu hoặc hủy thay đổi trước khi đăng xuất.").font(.caption) }
