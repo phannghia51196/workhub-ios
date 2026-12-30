@@ -107,7 +107,7 @@ function scopedExcel(json,base64){
  const r=JSON.parse(json),days=r.dates,people=r.employees.filter(e=>e.canEdit)
  const norm=v=>String(v??'').normalize('NFC').trim().replace(/\s+/g,' ').toUpperCase()
  const addDepts=r.addDepts||[]
- if(!people.length&&!addDepts.length)throw Error('Kỳ này không có nhân viên thuộc quyền sửa của bạn.')
+ if(!people.length&&!addDepts.length&&!r.canAddDepartments)throw Error('Kỳ này không có nhân viên thuộc quyền sửa của bạn.')
  const serial=d=>Date.parse(d+'T00:00:00Z')/86400000+25569
  if(!base64){
   const rows=[['Vị trí trực','Mã nhân viên','Họ tên',...days.map(serial)],['','','',...days.map(d=>['CN','T2','T3','T4','T5','T6','T7'][new Date(d+'T00:00:00Z').getUTCDay()])]]
@@ -136,7 +136,9 @@ function scopedExcel(json,base64){
   if(matches.length>1||seen.has(k))throw Error(label+'Trùng họ tên trong bộ phận. Hãy đối chiếu lại danh sách.')
   seen.add(k)
   const add=matches.length===0
-  const target=addDepts.find(d=>norm(d)===dept)
+  const assigned=addDepts.find(d=>norm(d)===dept)
+  const newDept=r.canAddDepartments===true&&add&&!assigned&&!r.employees.some(e=>norm(e.dept)===dept)&&!(r.knownDepartments||[]).some(d=>norm(d)===dept)
+  const target=assigned||(newDept?dept:null)
   if(add&&!target)throw Error(label+'Tên mới hoặc ngoài quyền thêm nhân viên của bộ phận.')
   if(!add&&!matches[0].canEdit)throw Error(label+'Ngoài quyền sửa của bạn.')
   if(add&&(!/^[\p{L}\p{M}\p{N} .-]{2,100}$/u.test(name)||!/\p{L}/u.test(name)))throw Error(label+'Tên nhân viên mới không hợp lệ.')
@@ -148,7 +150,7 @@ function scopedExcel(json,base64){
    if(!shift)return
    if(shift==='-')shift=''
    const oldShift=p.shifts[i]
-   if(shift!==oldShift)changes.push({staff:String(p.id??''),name:p.name,dept:p.dept,add,day,oldShift,shift})
+   if(shift!==oldShift)changes.push({...(newDept?{newDept:true}:{}),staff:String(p.id??''),name:p.name,dept:p.dept,add,day,oldShift,shift})
   })
  }
  if(!changes.length)throw Error('Không có ca thay đổi. Ô trống giữ nguyên, dấu - xóa ca.')

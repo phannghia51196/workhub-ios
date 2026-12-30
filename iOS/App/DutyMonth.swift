@@ -404,6 +404,7 @@ struct DutyTable: View {
 struct EditorChange:Decodable {
     let staff,day,oldShift,shift,name,dept:String
     let add:Bool
+    let newDept:Bool?
     var person:String {dept+" · "+name}
 }
 private struct EditorWorkbook:FileDocument {
@@ -427,9 +428,9 @@ private struct EditorTools:View {
     @State private var working=false
     private func source() throws -> String {
         guard let r=hub.scopedRoster,month==String(format:"%04d-%02d",r.year,r.month) else{throw Issue("Tải lịch trước.")}
-        struct Input:Encodable {let employees:[Person];let dates,codes,addDepts:[String]}
+        struct Input:Encodable {let employees:[Person];let dates,codes,addDepts,knownDepartments:[String];let canAddDepartments:Bool}
         let codes=["M","E","HC","C9","NC","HS","HT","SS","ST","PS","PT","PN","PS1","PT1","P","NL","SN","OFF"]+(r.shiftDefs ?? [:]).keys.sorted()
-        let data=try JSONEncoder().encode(Input(employees:r.employees,dates:r.dates,codes:codes,addDepts:r.addDepts ?? []))
+        let data=try JSONEncoder().encode(Input(employees:r.employees,dates:r.dates,codes:codes,addDepts:r.addDepts ?? [],knownDepartments:r.knownDepartments ?? [],canAddDepartments:r.canAddDepartments == true))
         return String(decoding:data,as:UTF8.self)
     }
     private func run(_ work:@escaping @MainActor () async throws -> Void){
@@ -465,7 +466,10 @@ private struct EditorTools:View {
         let prompt=activate ? " Tạo và lưu token WorkHub cho tài khoản này trong Keychain trên iPhone?":""
         let note=joining.isEmpty ? "" : "\nThêm nhân viên chưa có mã\n"+joining.joined(separator:"\n")
         let count=String(changes.count)+" ô · "+String(n)+" nhân viên"
-        return count+" · Xóa "+String(cleared)+" ca."+note+prompt
+        let departments=Set(changes.filter{$0.newDept == true}.map{$0.dept}).sorted()
+        let start=month.split(separator:"-").reversed().joined(separator:"/")
+        let question=departments.isEmpty ? "" : "Thêm bộ phận mới vào lịch?\n"+departments.joined(separator:", ")+"\nBạn sẽ được sửa lịch các bộ phận này từ tháng "+start+" trở đi.\n\n"
+        return question+count+" · Xóa "+String(cleared)+" ca."+note+prompt
     }
     var body:some View {
         Section {

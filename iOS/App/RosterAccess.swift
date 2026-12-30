@@ -582,7 +582,7 @@ struct StaffLogin:Decodable,Identifiable {
         }
         do {
             let rows:[[String:Any]]=changes.map { ["day":$0.day,"staff":$0.staff,"dept":$0.dept,"name":$0.name,"add":$0.add,"shift":$0.shift,"oldShift":$0.oldShift] }
-            _=try await call("uploadShifts",["changes":rows,"month":month,"token":token])
+            _=try await call("uploadShifts",["changes":rows,"newDepartments":Array(Set(changes.filter{$0.newDept == true}.map{$0.dept})),"month":month,"token":token])
         }catch UploadError.renew {
             try RosterKeychain.remove(editor:user)
             throw Issue("Token đã hết hiệu lực. Hãy nạp lại file để tạo token mới.")

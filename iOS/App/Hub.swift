@@ -50,6 +50,8 @@ struct ShiftDefinition: Codable {
 }
 struct Roster: Codable {
     var addDepts:[String]? = nil
+    var canAddDepartments:Bool? = nil
+    var knownDepartments:[String]? = nil
     var shiftDefs:[String:ShiftDefinition]? = nil
     let year, month: Int
     var employees: [Person]
