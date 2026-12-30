@@ -21,7 +21,7 @@ struct PersonEditor: View {
                     if !error.isEmpty { Text(error).foregroundStyle(.red) }
                 }
                 if existing != nil {
-                    Button("Xóa khỏi kỳ này",role:.destructive) { confirm = true }
+                    Button("Xóa nhân viên",role:.destructive) { confirm = true }
                 }
             }.modifier(SeasonalScreen()).navigationTitle(existing == nil ? "Thêm nhân viên" : "Sửa nhân viên")
             .navigationBarTitleDisplayMode(.inline)
@@ -29,7 +29,7 @@ struct PersonEditor: View {
                 ToolbarItem(placement:.cancellationAction) { Button("Đóng") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) { Button("Xong") { apply() }.disabled(!hub.editable) }
             }
-            .confirmationDialog("Xóa nhân viên và các ca trong kỳ?",isPresented:$confirm,titleVisibility:.visible) {
+            .confirmationDialog("Xóa \(existing?.name ?? "") · \(existing?.dept ?? "") và các ca trong kỳ \(hub.roster?.month ?? 0)/\(hub.roster?.year ?? 0)?",isPresented:$confirm,titleVisibility:.visible) {
                 Button("Xóa",role:.destructive) {
                     if let key = existing?.key { hub.edit { $0.employees.removeAll { $0.key == key } } }
                     dismiss()

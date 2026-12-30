@@ -285,7 +285,7 @@ struct DutyTable: View {
                     }
                         .frame(width:112,height:rowHeight,alignment:.leading)
                         .background(Color.secondary.opacity(0.065))
-                    if hub.editable {
+                    if hub.editable || (!hub.guest && hub.inbox.canEditRoster && p.canEdit == true) {
                         Button { person = p } label: { label.contentShape(Rectangle()) }.buttonStyle(.plain)
                     } else { label }
                     }
@@ -392,7 +392,12 @@ struct DutyTable: View {
             if hub.editable { ShiftEditor(cell:selection) }
             else if !hub.guest && hub.inbox.canEditRoster { ScopedCell(cell:selection,roster:roster) }
         }
-        .sheet(item:$person) { PersonEditor(existing:$0) }
+        .sheet(item:$person) { selected in
+            if hub.editable { PersonEditor(existing:selected) }
+            else if !hub.guest && hub.inbox.canEditRoster && selected.canEdit == true {
+                ScopedPerson(person:selected,roster:roster)
+            }
+        }
     }
 }
 
@@ -516,6 +521,7 @@ struct ScopedSchedule:View {
                 table(r,true).toolbar(.hidden,for:.tabBar)
             } else {
                 List {
+                    SectionScene()
                     PeriodPicker(value:$period,title:hub.guest ? "Lịch trực":hub.editorUser)
                     if hub.guest || !hub.inbox.canEditRoster {
                         Button { retry += 1 } label:{ Label("Tải lại lịch",systemImage:"arrow.clockwise") }
@@ -527,7 +533,7 @@ struct ScopedSchedule:View {
                     } else if !problem.isEmpty {
                         Text(problem).foregroundStyle(.secondary)
                     } else {ProgressView("Đang tải lịch…")}
-                }
+                }.modifier(SeasonalScreen())
             }
         }.task(id:month+String(retry)){
             problem="";hub.scopedRoster=nil
@@ -536,6 +542,53 @@ struct ScopedSchedule:View {
                 if !Task.isCancelled && !hub.needsLogin && !hub.admin { hub.scopedRoster=roster }
             }catch{ if !Task.isCancelled {problem=error.localizedDescription} }
         }
+    }
+}
+
+private struct ScopedPerson:View {
+    @EnvironmentObject private var hub:Hub
+    @Environment(\.dismiss) private var dismiss
+    let person:Person
+    let roster:Roster
+    @State private var confirm=false
+    @State private var saving=false
+    @State private var problem=""
+    private var period:String { String(format:"%02d/%04d",roster.month,roster.year) }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(person.name).font(.headline)
+                    LabeledContent("Bộ phận",value:dutyDepartment(person.dept))
+                    if let job=person.position,!job.isEmpty { LabeledContent("Vị trí",value:job) }
+                    LabeledContent("Kỳ trực",value:period)
+                }
+                Section {
+                    Button("Xóa nhân viên",role:.destructive){confirm=true}
+                        .disabled(roster.employees.count<=1 || saving)
+                    if !problem.isEmpty {Text(problem).foregroundStyle(.red)}
+                } footer: {
+                    Text(roster.employees.count<=1 ? "Không thể xóa người cuối cùng của kỳ trực." : "Chỉ xóa khỏi lịch tháng này. Tài khoản và các tháng khác được giữ nguyên.")
+                }
+            }.navigationTitle("Nhân viên").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.cancellationAction){ Button("Đóng"){dismiss()}.disabled(saving) } }
+            .interactiveDismissDisabled(saving)
+            .confirmationDialog("Xóa \(person.name) · \(person.dept) và toàn bộ ca trong kỳ \(period)?",isPresented:$confirm,titleVisibility:.visible){
+                Button("Xóa khỏi kỳ này",role:.destructive){ Task {await remove()} }
+            }
+        }
+    }
+    @MainActor private func remove() async {
+        guard !saving,!hub.guest,hub.scopedRoster?.dates==roster.dates else{return}
+        saving=true
+        defer {saving=false}
+        do {
+            try await hub.inbox.removeEmployee(person,month:String(format:"%04d-%02d",roster.year,roster.month))
+            if hub.scopedRoster?.dates==roster.dates {
+                hub.scopedRoster?.employees.removeAll { $0.key==person.key && $0.name==person.name && $0.id==person.id && $0.dept==person.dept }
+            }
+            dismiss()
+        }catch{problem=error.localizedDescription}
     }
 }
 

@@ -588,6 +588,10 @@ struct StaffLogin:Decodable,Identifiable {
             throw Issue("Token đã hết hiệu lực. Hãy nạp lại file để tạo token mới.")
         }
     }
+    func removeEmployee(_ person:Person,month:String) async throws {
+        guard ready,canEditRoster,person.canEdit == true else {throw Issue("Ngoài phạm vi được cấp.")}
+        _=try await call("removeEmployee",["month":month,"staff":person.id,"name":person.name,"dept":person.dept,"position":person.position ?? "","oldShifts":person.shifts])
+    }
     func change(_ cell:ShiftSelection,_ month:String,_ code:String) async throws {
         _=try await call("editShift",["month":month,"staff":cell.person.id,"dept":cell.person.dept,"name":cell.person.name,"day":cell.date,"oldShift":cell.person.shifts[cell.index],"shift":code])
     }

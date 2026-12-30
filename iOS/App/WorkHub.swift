@@ -571,6 +571,7 @@ struct Schedule: View {
 }
 
 private struct AppearanceOptions:View {
+    @State private var showGallery=false
     @AppStorage("palette") private var palette=0
     var body:some View {
                 Section("Giao diện") {
@@ -579,6 +580,8 @@ private struct AppearanceOptions:View {
                         Text("Sáng").tag(1)
                         Text("Tối").tag(2)
                     }.pickerStyle(.segmented)
+                    Button("Xem bộ sưu tập chủ đề") { showGallery=true }
+                        .sheet(isPresented:$showGallery) { HolidayGallery() }
                 }.modifier(SeasonalRows())
     }
 }
@@ -587,6 +590,7 @@ private struct ScheduleSettings:View {
     var body:some View {
         NavigationStack {
             Form {
+                SectionScene()
                 Section {
                     if hub.guest {
                         Button {hub.showLogin()} label:{Label("Đăng nhập",systemImage:"person.crop.circle")}
@@ -605,7 +609,6 @@ struct Preferences: View {
     @EnvironmentObject var hub: Hub
     @AppStorage("lock") var lock = false
     @State private var confirm = false
-    @State private var showGallery = false
     var body: some View {
         NavigationStack {
             Form {
@@ -653,11 +656,9 @@ struct Preferences: View {
                     }))
                     Button("Xóa dữ liệu trên máy",role:.destructive) { confirm = true }.disabled(hub.busy)
                 } footer: { Text("CREWLIST được lưu trên iPhone. Xóa dữ liệu sẽ xóa mã GitHub đã lưu và hủy các nhắc briefing trong WorkHub.") }.modifier(SeasonalRows())
-                Button("Xem bộ sưu tập chủ đề") { showGallery = true }.modifier(SeasonalRows())
                 UpdateSettings()
             }.modifier(SeasonalScreen()).navigationTitle("Cài đặt")
             .sheet(isPresented:$password) { AdminForm(changing:true) }
-            .sheet(isPresented:$showGallery) { HolidayGallery() }
             .confirmationDialog("Xóa dữ liệu WorkHub?",isPresented:$confirm,titleVisibility:.visible) {
                 Button("Xóa dữ liệu",role:.destructive) { hub.clear() }
             }
