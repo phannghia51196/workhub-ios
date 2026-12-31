@@ -131,7 +131,7 @@ private struct ShiftSummary: View {
         let count = Set(items.map(\.dept)).count
         let hint = items.first.map { item in
             (mode == .active ? "Đến " : "Từ ") + time(mode == .active ? item.end : item.start)
-        } ?? (mode == .active ? "Không có ca" : "Chưa có ca trong 24 giờ")
+        } ?? (mode == .active ? "Hiện không có ai trực" : "Không có ca mới trong 24 giờ tới")
         return Button { panel = mode } label: {
             VStack(alignment:.leading,spacing:5) {
                 HStack(spacing:5) {
@@ -460,16 +460,63 @@ private struct EditorTools:View {
         }
     }
     private var joining:[String] {Set(changes.filter{$0.add}.map{$0.person}).sorted()}
-    private var summary:String {
-        let n=Set(changes.map{$0.person}).count
-        let cleared=changes.filter{$0.shift.isEmpty}.count
-        let prompt=activate ? " Tạo và lưu token WorkHub cho tài khoản này trong Keychain trên iPhone?":""
-        let note=joining.isEmpty ? "" : "\nThêm nhân viên chưa có mã\n"+joining.joined(separator:"\n")
-        let count=String(changes.count)+" ô · "+String(n)+" nhân viên"
-        let departments=Set(changes.filter{$0.newDept == true}.map{$0.dept}).sorted()
-        let start=month.split(separator:"-").reversed().joined(separator:"/")
-        let question=departments.isEmpty ? "" : "Thêm bộ phận mới vào lịch?\n"+departments.joined(separator:", ")+"\nBạn sẽ được sửa lịch các bộ phận này từ tháng "+start+" trở đi.\n\n"
-        return question+count+" · Xóa "+String(cleared)+" ca."+note+prompt
+    private var departments:[String] {Set(changes.filter{$0.newDept == true}.map{$0.dept}).sorted()}
+    private var start:String {month.split(separator:"-").reversed().joined(separator:"/")}
+    private var stats:String {
+        let added=changes.filter{$0.oldShift.isEmpty}.count
+        let removed=changes.filter{$0.shift.isEmpty}.count
+        let totals=[("Thêm",added),("Đổi",changes.count-added-removed),("Xóa",removed)]
+        return totals.filter{$0.1>0}.map{"\($0.0) \($0.1) ca"}.joined(separator:" · ")
+    }
+    private func detail(_ c:EditorChange)->String {
+        let day=c.day.dropFirst(5).split(separator:"-").reversed().joined(separator:"/")
+        let action=c.shift.isEmpty ? "Xóa ca "+c.oldShift : c.oldShift.isEmpty ? "Thêm ca "+c.shift : c.oldShift+" → "+c.shift
+        return day+" · "+action
+    }
+    private func saveImport(){
+        confirm=false
+        run {
+            try await hub.inbox.upload(changes,month:month,user:hub.editorUser,activate:activate)
+            retry += 1
+            hub.message="Đã lưu \(changes.count) thay đổi vào lịch chung."
+        }
+    }
+    private var review:some View {
+        let groups=Dictionary(grouping:changes,by:{$0.person})
+        return NavigationStack {
+            List {
+                if !departments.isEmpty {
+                    Section("Thêm các bộ phận sau vào lịch?") {
+                        Text(departments.joined(separator:", ")).bold()
+                        Text("Sau khi lưu, bạn có quyền sửa lịch từ tháng \(start) trở đi.")
+                    }
+                }
+                Section {
+                    Text(stats).bold()
+                    ForEach(groups.keys.sorted(),id:\.self){ person in
+                        DisclosureGroup(person) {
+                            ForEach(groups[person] ?? [],id:\.day){ change in
+                                Text(detail(change)).monospacedDigit()
+                            }
+                        }
+                    }
+                } header: {Text("Thay đổi của \(groups.count) nhân viên")}
+                if !joining.isEmpty {
+                    Section("Thêm nhân viên chưa có mã") {
+                        ForEach(joining,id:\.self){name in Text(name)}
+                    }
+                }
+                Section {
+                    Text("Ô trống giữ nguyên ca cũ.")
+                    if activate {Text("WorkHub sẽ lưu mã truy cập của tài khoản này trong Chuỗi khóa trên iPhone để bạn nạp lịch lần sau.")}
+                    Button(departments.isEmpty ? "Lưu vào lịch chung":"Thêm bộ phận và lưu lịch"){saveImport()}
+                        .frame(minHeight:44).disabled(working)
+                }
+            }
+            .navigationTitle("Kiểm tra lịch tháng "+start)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.cancellationAction){Button("Hủy"){confirm=false}}}
+        }
     }
     var body:some View {
         Section {
@@ -482,7 +529,7 @@ private struct EditorTools:View {
             }.buttonStyle(.borderless).frame(minHeight:44).disabled(working)
             if working {ProgressView()}
         } footer: {
-            Text("Đối chiếu theo bộ phận và họ tên. Có thể để trống mã nhân viên. Ô trống giữ nguyên. Nhập dấu - để xóa ca.")
+            Text("Điền đúng bộ phận và họ tên. Có thể để trống mã nhân viên. Để giữ ca cũ, bỏ trống ô. Để xóa ca, nhập dấu -.")
         }
         .fileExporter(isPresented:$exporting,document:file,contentType:EditorWorkbook.type,defaultFilename:"Lich-mau-"+month){ result in
             if case let .failure(err)=result {hub.message=err.localizedDescription}
@@ -493,16 +540,7 @@ private struct EditorTools:View {
             case .failure(let err):hub.message=err.localizedDescription
             }
         }
-        .alert("Lưu trực tiếp · "+month,isPresented:$confirm){
-            Button("Hủy",role:.cancel){}
-            Button(!joining.isEmpty ? "Xác nhận thêm và lưu" : activate ? "Lưu token và lịch":"Lưu lịch"){
-                run {
-                    try await hub.inbox.upload(changes,month:month,user:hub.editorUser,activate:activate)
-                    retry += 1
-                    hub.message="Đã lưu "+String(changes.count)+" ô vào lịch chung."
-                }
-            }
-        }message:{Text(summary)}
+        .sheet(isPresented:$confirm){review}
     }
 }
 struct ScopedSchedule:View {

@@ -506,7 +506,7 @@ struct Schedule: View {
                 } else if hub.busy {
                     ProgressView("Đang tải lịch…")
                 } else {
-                    Text("Chọn Lấy lịch hoặc biểu tượng thư mục để mở bảng trực.").foregroundStyle(.secondary)
+                    Text("Chọn Lấy lịch để xem lịch chung hoặc chạm vào thư mục để mở tệp trên máy.").foregroundStyle(.secondary)
                 }
             }.listSectionSpacing(8).environment(\.defaultMinListRowHeight,40)
     }

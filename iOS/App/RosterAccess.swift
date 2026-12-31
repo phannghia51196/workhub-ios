@@ -329,7 +329,7 @@ struct AdminForm: View {
                         hub.tab=2
                         hub.guest=true
                     } label:{
-                        Label("Chỉ xem lịch với tư cách khách",systemImage:"calendar")
+                        Label("Xem lịch không cần đăng nhập",systemImage:"calendar")
                             .font(.headline).frame(maxWidth:.infinity,minHeight:44)
                     }.buttonStyle(.bordered).listRowBackground(Color.clear)
                 }

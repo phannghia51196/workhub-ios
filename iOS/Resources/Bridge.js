@@ -139,21 +139,21 @@ function scopedExcel(json,base64){
   const assigned=addDepts.find(d=>norm(d)===dept)
   const newDept=r.canAddDepartments===true&&add&&!assigned&&!r.employees.some(e=>norm(e.dept)===dept)&&!(r.knownDepartments||[]).some(d=>norm(d)===dept)
   const target=assigned||(newDept?dept:null)
-  if(add&&!target)throw Error(label+'Tên mới hoặc ngoài quyền thêm nhân viên của bộ phận.')
-  if(!add&&!matches[0].canEdit)throw Error(label+'Ngoài quyền sửa của bạn.')
+  if(add&&!target)throw Error(label+'Kiểm tra lại họ tên. Bạn chưa có quyền thêm người vào bộ phận này.')
+  if(!add&&!matches[0].canEdit)throw Error(label+'Bạn chưa có quyền sửa lịch của nhân viên này.')
   if(add&&(!/^[\p{L}\p{M}\p{N} .-]{2,100}$/u.test(name)||!/\p{L}/u.test(name)))throw Error(label+'Tên nhân viên mới không hợp lệ.')
   const p=matches[0]||{name,dept:target,id:'',shifts:days.map(()=>'')}
   days.forEach((day,i)=>{
    const c=cell(row,i+3)
    let shift=String(c?.v??'').trim().toUpperCase()
-   if(c?.f||c?.t==='e'||(shift&&shift!=='-'&&!r.codes.includes(shift)))throw Error('Kiểm tra mã ca tại '+XLSX.utils.encode_cell({r:row,c:i+3})+'. Chỉ dùng mã đã khai báo.')
+   if(c?.f||c?.t==='e'||(shift&&shift!=='-'&&!r.codes.includes(shift)))throw Error('Kiểm tra ô '+XLSX.utils.encode_cell({r:row,c:i+3})+'. Nhập mã ca có trong lịch mẫu, không dùng công thức.')
    if(!shift)return
    if(shift==='-')shift=''
    const oldShift=p.shifts[i]
    if(shift!==oldShift)changes.push({...(newDept?{newDept:true}:{}),staff:String(p.id??''),name:p.name,dept:p.dept,add,day,oldShift,shift})
   })
  }
- if(!changes.length)throw Error('Không có ca thay đổi. Ô trống giữ nguyên, dấu - xóa ca.')
+ if(!changes.length)throw Error('Không có ca nào thay đổi. Để xóa ca, nhập dấu - vào ô tương ứng.')
  if(changes.length>4000)throw Error('Mỗi lần chỉ nạp tối đa 4.000 thay đổi.')
  return JSON.stringify(changes)
 }
