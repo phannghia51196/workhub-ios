@@ -602,6 +602,31 @@ struct StaffLogin:Decodable,Identifiable {
         guard ready,canEditRoster,person.canEdit == true else {throw Issue("Ngoài phạm vi được cấp.")}
         _=try await call("removeEmployee",["month":month,"staff":person.id,"name":person.name,"dept":person.dept,"position":person.position ?? "","oldShifts":person.shifts])
     }
+    func myPending(_ day:String) async throws -> DutyRequest? {
+        let data=try await call("list")
+        return try JSONDecoder().decode([DutyRequest].self,from:data).first{$0.day==day && $0.status=="Chờ xử lý"}
+    }
+    func withdraw(_ id:String) async throws {
+        _=try await call("cancel",["id":id])
+    }
+    func requestShift(_ cell:ShiftSelection,_ period:String,_ shift:String) async throws {
+        guard cell.person.mine==true,!canEditRoster,ready,!shift.isEmpty,shift != "OFF" else {throw Issue("Chỉ yêu cầu ca của bạn.")}
+        guard cell.person.shifts.indices.contains(cell.index) else {throw Issue("Hãy tải lại lịch.")}
+        let old=cell.person.shifts[cell.index]
+        _=try await call("submit",["month":period,"kind":old.isEmpty ? "Đăng ký ca":"Đổi ca","day":cell.date,"shift":shift,"oldShift":old,"note":""])
+    }
+    func changeStaffPassword(user:String,current:String,fresh:String) async throws {
+        guard ready,!verifiedAdmin,!current.isEmpty,current != fresh,fresh.trimmingCharacters(in:.whitespacesAndNewlines).unicodeScalars.count>=15 else {throw Issue("Nhập mật khẩu hiện tại và mật khẩu mới khác, ít nhất 15 ký tự.")}
+        struct Nonce:Decodable {let salt:Data;let nonce:String}
+        let data=try await call("challenge",["user":user])
+        let ch=try JSONDecoder().decode(Nonce.self,from:data)
+        let key=try SharedAdmin.derive(current,ch.salt)
+        let record=try SharedAdmin.make(fresh)
+        let salt=record.salt.base64EncodedString(),verifier=record.verifier.base64EncodedString()
+        let msg=Data("workhub-change:\(user):\(ch.nonce):\(salt):\(verifier)".utf8)
+        let proof=Data(HMAC<SHA256>.authenticationCode(for:msg,using:SymmetricKey(data:key))).base64EncodedString()
+        _=try await call("changeStaffPassword",["user":user,"nonce":ch.nonce,"proof":proof,"salt":salt,"verifier":verifier])
+    }
     func change(_ cell:ShiftSelection,_ month:String,_ code:String) async throws {
         _=try await call("editShift",["month":month,"staff":cell.person.id,"dept":cell.person.dept,"name":cell.person.name,"day":cell.date,"oldShift":cell.person.shifts[cell.index],"shift":code])
     }

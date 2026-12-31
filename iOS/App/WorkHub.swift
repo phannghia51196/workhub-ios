@@ -596,6 +596,7 @@ private struct ScheduleSettings:View {
                         Button {hub.showLogin()} label:{Label("Đăng nhập",systemImage:"person.crop.circle")}
                     } else {
                         Label(hub.editorUser,systemImage:"person.crop.circle")
+                        NavigationLink("Đổi mật khẩu"){StaffPasswordView()}
                         Button("Đăng xuất",role:.destructive){hub.showLogin()}
                     }
                 }.modifier(SeasonalRows())
@@ -783,5 +784,34 @@ private struct InboxLink: View {
                 Text(inbox.pending.isEmpty ? "Admin":String(inbox.pending.count)).font(.caption.bold())
             }
         }.accessibilityLabel("Thông báo yêu cầu")
+    }
+}
+
+private struct StaffPasswordView:View {
+    @EnvironmentObject private var hub:Hub
+    @State private var current=""
+    @State private var fresh=""
+    @State private var repeatPass=""
+    @State private var waiting=false
+    @State private var problem=""
+    var body:some View {
+        Form {
+            SecureField("Mật khẩu hiện tại",text:$current).textContentType(.password)
+            SecureField("Mật khẩu mới",text:$fresh).textContentType(.newPassword)
+            SecureField("Nhập lại mật khẩu mới",text:$repeatPass).textContentType(.newPassword)
+            Text("Dùng ít nhất 15 ký tự. Sau khi đổi, bạn cần đăng nhập lại trên mọi thiết bị.").font(.footnote)
+            if !problem.isEmpty {Text(problem).foregroundStyle(.red)}
+            Button("Đổi mật khẩu"){
+                guard fresh==repeatPass else {problem="Mật khẩu nhập lại chưa khớp.";return}
+                waiting=true
+                Task {
+                    defer { waiting=false }
+                    do {
+                        try await hub.inbox.changeStaffPassword(user:hub.editorUser,current:current,fresh:fresh)
+                        hub.showLogin()
+                    }catch{ problem=error.localizedDescription }
+                }
+            }
+        }.disabled(waiting).navigationTitle("Đổi mật khẩu")
     }
 }

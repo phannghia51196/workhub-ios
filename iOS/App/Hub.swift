@@ -41,6 +41,7 @@ struct Person: Codable, Identifiable {
     let key: Int
     let name, id, dept: String
     let position: String?
+    var mine:Bool? = nil
     var canEdit:Bool? = nil
     var shifts: [String]
 }
@@ -49,6 +50,7 @@ struct ShiftDefinition: Codable {
     let hours:Double
 }
 struct Roster: Codable {
+    var codes:[String]? = nil
     var addDepts:[String]? = nil
     var canAddDepartments:Bool? = nil
     var knownDepartments:[String]? = nil

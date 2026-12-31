@@ -296,6 +296,9 @@ struct DutyTable: View {
             return match && (query.isEmpty || text.localizedStandardContains(query))
         }
     }
+    private func canRequest(_ person:Person)->Bool {
+        !hub.guest && !hub.admin && !hub.editorUser.isEmpty && !hub.inbox.canEditRoster && person.mine==true && roster.employees.filter{$0.mine==true}.count==1
+    }
     private func column(_ i: Int, _ units: [DutyGroup<Person>], _ today: String, rowHeight:CGFloat) -> some View {
         let date = roster.dates[i]
         let active = date == today
@@ -314,7 +317,7 @@ struct DutyTable: View {
                     .background(DutyCode.color(code).opacity(code.isEmpty ? 0.04 : 0.18))
                     .opacity(!hub.inbox.canEditRoster || p.canEdit == true ? 1 : 0.55)
                     .accessibilityLabel(Text(p.name + ", " + date + ", " + DutyCode.detail(code)))
-                if hub.editable || (!hub.guest && hub.inbox.canEditRoster && !hub.editorUser.isEmpty && p.canEdit == true) {
+                if hub.editable || canRequest(p) || (!hub.guest && hub.inbox.canEditRoster && !hub.editorUser.isEmpty && p.canEdit == true) {
                     Button { cell = ShiftSelection(person:p,index:i,date:date) } label: { value.contentShape(Rectangle()) }.buttonStyle(.plain)
                 } else { value }
                 }
@@ -339,7 +342,7 @@ struct DutyTable: View {
                         .accessibilityAddTraits(.isHeader)
                     ForEach(unit.items,id:\.key) { p in
                     let label = VStack(alignment:.leading,spacing:1) {
-                        Text(p.name.isEmpty ? p.id : p.name).fontWeight(.medium).lineLimit(2).minimumScaleFactor(0.7)
+                        Text((canRequest(p) ? "Bạn · " : "") + (p.name.isEmpty ? p.id : p.name)).fontWeight(.medium).lineLimit(2).minimumScaleFactor(0.7)
                         Text((p.position ?? "").isEmpty ? "Chưa phân vị trí" : (p.position ?? ""))
                             .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                     }
@@ -431,7 +434,7 @@ struct DutyTable: View {
                     VStack(alignment:.leading,spacing:8) {
                         HStack {
                             let count = rows.filter { $0.canEdit == true }.count
-                            let detail = (hub.editorUser.isEmpty || !hub.inbox.canEditRoster) ? (hub.editable ? "Chỉnh sửa" : "Chỉ xem") : "Sửa "+String(count)
+                            let detail = rows.contains(where:canRequest) ? "Yêu cầu ca" : (hub.editorUser.isEmpty || !hub.inbox.canEditRoster) ? (hub.editable ? "Chỉnh sửa" : "Chỉ xem") : "Sửa "+String(count)
                             Label(String(rows.count)+" người · "+detail,systemImage:hub.editable || count>0 ? "pencil" : "lock")
                             Spacer()
                             if let idx = roster.dates.firstIndex(of:today) {
@@ -439,7 +442,7 @@ struct DutyTable: View {
                             }
                         }
                         grid(rows,today,rowHeight:max(48,height))
-                        Text(hub.inbox.canEditRoster && !hub.editorUser.isEmpty ? "Chạm ô để sửa. Các ô mờ chỉ được xem." : hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
+                        Text(rows.contains(where:canRequest) ? "Chạm vào ca trên dòng của bạn để gửi hoặc hủy yêu cầu." : hub.inbox.canEditRoster && !hub.editorUser.isEmpty ? "Chạm ô để sửa. Các ô mờ chỉ được xem." : hub.editable ? "Chạm tên để sửa nhân viên, chạm ô để đổi ca. Bấm Lưu lịch để gửi lên GitHub." : "Giờ Việt Nam · Chỉ tính ca có giờ trong kỳ đã tải.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.onAppear {
                         if let idx = roster.dates.firstIndex(of:today) { proxy.scrollTo(idx,anchor:.leading) }
@@ -461,7 +464,8 @@ struct DutyTable: View {
         }
         .task(id:adjacentKey) { await loadNeighbor() }
         .sheet(item:$cell) { selection in
-            if hub.editable { ShiftEditor(cell:selection) }
+            if canRequest(selection.person) { StaffRequestCell(cell:selection,roster:roster) }
+            else if hub.editable { ShiftEditor(cell:selection) }
             else if !hub.guest && hub.inbox.canEditRoster { ScopedCell(cell:selection,roster:roster) }
         }
         .sheet(item:$person) { selected in
@@ -745,6 +749,82 @@ private struct ScopedCell:View {
             .navigationTitle("Chỉnh ca").navigationBarTitleDisplayMode(.inline)
             .toolbar{ToolbarItem(placement:.cancellationAction){Button("Hủy"){dismiss()}.disabled(saving)}}
             .onAppear{code=cell.person.shifts[cell.index]}
+        }
+    }
+}
+
+private struct StaffRequestCell:View {
+    @EnvironmentObject private var hub:Hub
+    @Environment(\.dismiss) private var dismiss
+    let cell:ShiftSelection
+    let roster:Roster
+    @State private var chosen=""
+    @State private var pending:DutyRequest?
+    @State private var problem=""
+    @State private var busy=true
+    @State private var loaded=false
+    @State private var asking=false
+    @State private var note=""
+    private var old:String { cell.person.code(cell.index) }
+    private var period:String { String(format:"%04d-%02d",roster.year,roster.month) }
+    private var options:[String] { (roster.codes ?? []).filter{!$0.isEmpty && $0 != old && $0 != "OFF"} }
+    private func refresh() async {
+        defer { busy=false }
+        do {
+            pending=try await hub.inbox.myPending(cell.date)
+            loaded=true
+        } catch { problem=error.localizedDescription }
+    }
+    private func send() async {
+        busy=true
+        problem=""
+        do {
+            if let row=pending {
+                try await hub.inbox.withdraw(row.id)
+                pending=nil
+                note="Đã hủy yêu cầu."
+            } else {
+                try await hub.inbox.requestShift(cell,period,chosen)
+                note="Đã gửi yêu cầu, đang chờ quản trị viên duyệt."
+            }
+            await refresh()
+        } catch { problem=error.localizedDescription;await refresh() }
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(cell.person.name).font(.headline)
+                    LabeledContent("Ngày",value:cell.date)
+                    LabeledContent("Ca hiện tại",value:old.isEmpty ? "Trống" : old)
+                }
+                if busy { ProgressView() }
+                if !note.isEmpty { Text(note).foregroundStyle(.teal) }
+                if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
+                if let row=pending {
+                    Section("Đang chờ duyệt") {
+                        LabeledContent("Ca yêu cầu",value:row.shift)
+                        Button("Hủy yêu cầu",role:.destructive){asking=true}
+                    }
+                } else if loaded && note.isEmpty {
+                    Section("Yêu cầu ca làm") {
+                        Picker("Ca mong muốn",selection:$chosen){
+                            Text("Chọn ca").tag("")
+                            ForEach(options,id:\.self){ code in Text(code).tag(code) }
+                        }
+                        Button("Gửi yêu cầu"){asking=true}.disabled(chosen.isEmpty)
+                    }
+                }
+            }
+            .disabled(busy)
+            .navigationTitle("Ca của tôi")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Đóng"){dismiss()} }
+            .confirmationDialog(pending == nil ? "Yêu cầu đổi từ \(old.isEmpty ? "trống" : old) sang \(chosen)?" : "Hủy yêu cầu đang chờ?",isPresented:$asking,titleVisibility:.visible){
+                Button("Xác nhận"){ Task { await send() } }
+                Button("Quay lại",role:.cancel){}
+            }
+            .task { await refresh() }
         }
     }
 }
