@@ -93,6 +93,10 @@ private struct ShiftSummary: View {
     let roster: Roster
     let rows: [Person]
     let now: Date
+    let adjacent:Roster?
+    let adjacentRows:[Person]
+    let note:String
+    let side:Int
     private struct Slot {
         let name, code, dept, position: String
         let start, end: Date
@@ -103,10 +107,14 @@ private struct ShiftSummary: View {
         let days = [-1,0,1].compactMap { cal.date(byAdding:.day,value:$0,to:midnight) }
         var result: [Slot] = []
         for day in days {
-            guard let i = roster.dates.firstIndex(of:day.vn("yyyy-MM-dd")) else { continue }
-            for p in rows {
+            let key=day.vn("yyyy-MM-dd")
+            let local=roster.dates.contains(key)
+            let source:Roster? = local ? roster : adjacent
+            guard let source,let i=source.dates.firstIndex(of:key) else{continue}
+            let people=local ? rows : adjacentRows
+            for p in people {
                 let code = p.code(i).uppercased()
-                let custom = (roster.shiftDefs?[code]).map { $0.start+"–"+$0.end }
+                let custom = (source.shiftDefs?[code]).map { $0.start+"–"+$0.end }
                 guard let hours = custom ?? DutyCode.hours[code] else { continue }
                 let times = hours.split(separator:"–").compactMap { part -> Int? in
                     let fields = part.split(separator:":").compactMap { Int($0) }
@@ -129,6 +137,7 @@ private struct ShiftSummary: View {
     @State private var panel:Panel?
     private func tile(_ mode:Panel,_ items:[Slot],_ tint:Color) -> some View {
         let count = Set(items.map(\.dept)).count
+        let incomplete = !note.isEmpty && (mode == .active ? side <= 0 : side >= 0)
         let hint = items.first.map { item in
             (mode == .active ? "Đến " : "Từ ") + time(mode == .active ? item.end : item.start)
         } ?? (mode == .active ? "Hiện không có ai trực" : "Không có ca mới trong 24 giờ tới")
@@ -138,11 +147,11 @@ private struct ShiftSummary: View {
                     Circle().fill(tint).frame(width:7,height:7)
                     Text(mode.rawValue).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.76)
                     Spacer(minLength:2)
-                    Text(String(items.count)).font(.headline.monospacedDigit()).foregroundStyle(tint)
+                    Text(incomplete && items.isEmpty ? "–" : String(items.count)).font(.headline.monospacedDigit()).foregroundStyle(tint)
                 }
                 Text(count > 0 ? "\(count) bộ phận" : "Trong kỳ đã tải").font(.caption).foregroundStyle(.secondary)
                 HStack(spacing:2) {
-                    Text(hint).font(.caption.monospacedDigit()).lineLimit(2).minimumScaleFactor(0.8)
+                    Text(incomplete ? note : hint).font(.caption.monospacedDigit()).lineLimit(2).minimumScaleFactor(0.8)
                     Spacer(minLength:0)
                     if count > 0 { Image(systemName:"chevron.right").font(.caption2).foregroundStyle(tint) }
                 }
@@ -204,6 +213,54 @@ private struct ShiftSummary: View {
 
 struct DutyTable: View {
     @EnvironmentObject private var hub:Hub
+    // Summary-only data. Never append other months to the editable table.
+    @Environment(\.scenePhase) private var phase
+    @State private var referenceDay = Date()
+    @State private var neighbor:Roster?
+    @State private var unavailable = false
+    private var windowDays:[Date] {
+        let cal=DutyPeriod.calendar
+        let start=cal.startOfDay(for:referenceDay)
+        return [-1,0,1].compactMap{cal.date(byAdding:.day,value:$0,to:start)}
+    }
+    private var inWindow:Bool {
+        windowDays.contains { roster.dates.contains($0.vn("yyyy-MM-dd")) }
+    }
+    private var missingDay:Date? {
+        guard inWindow else{return nil}
+        return windowDays.first { !roster.dates.contains($0.vn("yyyy-MM-dd")) }
+    }
+    private var adjacentKey:String {
+        guard let day=missingDay else{return ""}
+        return DutyPeriod(now:day).date.vn("yyyy-MM")
+    }
+    private var extra:Roster? {
+        guard let day=missingDay,let data=neighbor,data.dates.contains(day.vn("yyyy-MM-dd")) else{return nil}
+        return data
+    }
+    private var summaryNote:String {
+        if !inWindow {return "Chọn kỳ hiện tại để xem ca trực"}
+        guard let day=missingDay,extra==nil else{return ""}
+        return unavailable ? "Thiếu lịch "+DutyPeriod(now:day).date.vn("MM/yyyy")+" · Thử tải lại" : "Đang tải lịch liền kề…"
+    }
+    private var warningSide:Int {
+        guard let day=missingDay,roster.dates.contains(referenceDay.vn("yyyy-MM-dd")) else{return 0}
+        return day < DutyPeriod.calendar.startOfDay(for:referenceDay) ? -1 : 1
+    }
+    @MainActor private func loadNeighbor() async {
+        let key=adjacentKey
+        neighbor=nil
+        unavailable=false
+        guard !key.isEmpty,let day=missingDay else{return}
+        do {
+            let data=try await hub.inbox.schedule(key,guest:hub.guest || (hub.admin && !hub.inbox.ready))
+            guard !Task.isCancelled,adjacentKey==key else{return}
+            guard data.dates.contains(day.vn("yyyy-MM-dd")) else{throw Issue("Sai kỳ lịch")}
+            neighbor=data
+        } catch {
+            if !Task.isCancelled && adjacentKey==key {unavailable=true}
+        }
+    }
     @State private var cell:ShiftSelection?
     @State private var person:Person?
     let roster: Roster
@@ -228,9 +285,12 @@ struct DutyTable: View {
     private var jobs: [String] {
         Array(Set(members.compactMap { $0.position }.filter { !$0.isEmpty })).sorted()
     }
-    private var people: [Person] {
+    private var people: [Person] { matching(members) }
+    private func matching(_ source:[Person])->[Person] {
         let selected = jobs.contains(job) ? job : ""
-        return members.filter { p in
+        let unit=department
+        return source.filter { p in
+            if !unit.isEmpty && p.dept != unit {return false}
             let match = selected.isEmpty || p.position == selected
             let text = [p.name,p.id,p.position ?? ""].joined(separator:" ")
             return match && (query.isEmpty || text.localizedStandardContains(query))
@@ -318,7 +378,7 @@ struct DutyTable: View {
     }
     var body: some View {
         let rows = people
-        let today = Date().vn("yyyy-MM-dd")
+        let today = referenceDay.vn("yyyy-MM-dd")
         Group {
             if wide {
                 if rows.isEmpty || roster.dates.isEmpty {
@@ -358,7 +418,9 @@ struct DutyTable: View {
             if !rows.isEmpty {
                 TimelineView(.everyMinute) { tick in
                     VStack(alignment:.leading,spacing:8) {
-                        ShiftSummary(roster:roster,rows:rows,now:tick.date)
+                        ShiftSummary(roster:roster,rows:rows,now:tick.date,
+                            adjacent:extra,adjacentRows:matching(extra?.employees ?? []),
+                            note:summaryNote,side:warningSide)
                     }
                 }
             }
@@ -388,6 +450,16 @@ struct DutyTable: View {
         .listRowInsets(EdgeInsets(top:6,leading:12,bottom:6,trailing:12))
             }
         }
+        .task(id:phase) {
+            guard phase == .active else{return}
+            referenceDay=Date()
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds:30_000_000_000) } catch { return }
+                let date=Date()
+                if !DutyPeriod.calendar.isDate(referenceDay,inSameDayAs:date) { referenceDay=date }
+            }
+        }
+        .task(id:adjacentKey) { await loadNeighbor() }
         .sheet(item:$cell) { selection in
             if hub.editable { ShiftEditor(cell:selection) }
             else if !hub.guest && hub.inbox.canEditRoster { ScopedCell(cell:selection,roster:roster) }
