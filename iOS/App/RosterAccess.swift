@@ -509,6 +509,16 @@ struct StaffLogin:Decodable,Identifiable {
     private let base = "https://workhub-shifts.phannghia51196.workers.dev"
     private let session = URLSession(configuration:.ephemeral)
     func reset(){
+        if !cookie.isEmpty {
+            var request=URLRequest(url:URL(string:base+"/api")!)
+            request.httpMethod="POST"
+            request.httpShouldHandleCookies=false
+            request.setValue(base,forHTTPHeaderField:"Origin")
+            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            request.setValue(cookie,forHTTPHeaderField:"Cookie")
+            request.httpBody=try? JSONSerialization.data(withJSONObject:["action":"logout"])
+            session.dataTask(with:request){_,_,_ in }.resume()
+        }
         ready=false
         verifiedAdmin=false
         canEditRoster=false
