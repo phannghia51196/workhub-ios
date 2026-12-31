@@ -183,3 +183,20 @@ console.log('Roster departments and positions OK')
  ws.D1.v++;assert.throws(parse,/sai kỳ/)
  console.log('PASS scoped Excel export, upload, custom codes, employee and period checks')
 }
+
+// Structural regression guard. A device run is still needed for UIKit animation.
+{
+ const swift=f=>fs.readFileSync(__dirname+'/../App/'+f+'.swift','utf8')
+ const duty=swift('DutyMonth'),root=swift('WorkHub')
+ const grid=duty.slice(duty.indexOf('struct DutyTable:'),duty.indexOf('struct EditorChange:'))
+ assert(grid.includes('@Binding var dutySheet:DutySheet?'))
+ assert(!grid.includes('.sheet('),'DutyTable is inside a lazy List and must not host the editor')
+ for(const screen of [root.slice(root.indexOf('struct Schedule:')),duty.slice(duty.indexOf('struct ScopedSchedule:'))]){
+  assert(screen.includes('@State private var dutySheet:DutySheet?'))
+  assert(screen.includes('dutySheet:$dutySheet'))
+  assert.equal(screen.match(/\.sheet\(item:\$dutySheet\)/g)?.length,1)
+ }
+ assert(grid.includes('guard dutySheet == nil, person.shifts.indices.contains(index)'))
+ for(const route of ['edit','request','scoped','employee','scopedEmployee'])assert(grid.includes('destination:.'+route+'('))
+ console.log('PASS schedule presentation ownership and role routes (source check)')
+}

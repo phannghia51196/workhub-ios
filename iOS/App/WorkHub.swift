@@ -407,6 +407,7 @@ struct FlightInfo: View {
 }
 
 struct Schedule: View {
+    @State private var dutySheet:DutySheet?
     @Environment(\.verticalSizeClass) private var size
     @State private var login = false
     @State private var saving = false
@@ -429,7 +430,7 @@ struct Schedule: View {
     @State private var job = ""
     @State private var searching = false
     private func table(_ roster:Roster) -> some View {
-        DutyTable(roster:roster,wide:wide,query:$query,selection:$selectedDepartment,job:$job,searching:$searching).id(period.date)
+        DutyTable(roster:roster,wide:wide,query:$query,selection:$selectedDepartment,job:$job,searching:$searching,dutySheet:$dutySheet).id(period.date)
     }
     private var wideActions: some View {
         HStack(spacing:16) {
@@ -567,6 +568,7 @@ struct Schedule: View {
                 catch { hub.message = error.localizedDescription }
             }
         }
+        .sheet(item:$dutySheet) { sheet in sheet.content() }
     }
 }
 

@@ -211,6 +211,31 @@ private struct ShiftSummary: View {
     }
 }
 
+// Present from the schedule screen, never from a List row or a conditional Group.
+// The identifier and the selected data stay fixed for the entire presentation.
+struct DutySheet: Identifiable {
+    enum Destination {
+        case edit(ShiftSelection)
+        case request(ShiftSelection, Roster)
+        case scoped(ShiftSelection, Roster)
+        case employee(Person)
+        case scopedEmployee(Person, Roster)
+    }
+    let id = UUID()
+    let destination: Destination
+
+    @MainActor @ViewBuilder
+    func content() -> some View {
+        switch destination {
+        case .edit(let cell): ShiftEditor(cell:cell)
+        case .request(let cell,let roster): StaffRequestCell(cell:cell,roster:roster)
+        case .scoped(let cell,let roster): ScopedCell(cell:cell,roster:roster)
+        case .employee(let person): PersonEditor(existing:person)
+        case .scopedEmployee(let person,let roster): ScopedPerson(person:person,roster:roster)
+        }
+    }
+}
+
 struct DutyTable: View {
     @EnvironmentObject private var hub:Hub
     // Summary-only data. Never append other months to the editable table.
@@ -261,8 +286,6 @@ struct DutyTable: View {
             if !Task.isCancelled && adjacentKey==key {unavailable=true}
         }
     }
-    @State private var cell:ShiftSelection?
-    @State private var person:Person?
     let roster: Roster
     let wide:Bool
     @Binding var query:String
@@ -270,6 +293,7 @@ struct DutyTable: View {
     @Binding var selection:String
     @Binding var job:String
     @Binding var searching:Bool
+    @Binding var dutySheet:DutySheet?
     private let labels = ["DM":"Duty Manager","HDQ":"DSP HDQ","ASST":"DSP ASST HDQ","SGN":"DSP SGN","PQC":"DSP PQC"]
     private var departments: [String] {
         Array(Set(roster.employees.map { $0.dept })).sorted()
@@ -299,6 +323,25 @@ struct DutyTable: View {
     private func canRequest(_ person:Person)->Bool {
         !hub.guest && !hub.admin && !hub.editorUser.isEmpty && !hub.inbox.canEditRoster && person.mine==true && roster.employees.filter{$0.mine==true}.count==1
     }
+    private func openShift(_ person:Person, index:Int, date:String) {
+        guard dutySheet == nil, person.shifts.indices.contains(index) else { return }
+        let cell = ShiftSelection(person:person,index:index,date:date)
+        if hub.editable {
+            dutySheet = DutySheet(destination:.edit(cell))
+        } else if canRequest(person) {
+            dutySheet = DutySheet(destination:.request(cell,roster))
+        } else if !hub.guest && hub.inbox.canEditRoster && !hub.editorUser.isEmpty && person.canEdit == true {
+            dutySheet = DutySheet(destination:.scoped(cell,roster))
+        }
+    }
+    private func openEmployee(_ person:Person) {
+        guard dutySheet == nil else { return }
+        if hub.editable {
+            dutySheet = DutySheet(destination:.employee(person))
+        } else if !hub.guest && hub.inbox.canEditRoster && person.canEdit == true {
+            dutySheet = DutySheet(destination:.scopedEmployee(person,roster))
+        }
+    }
     private func column(_ i: Int, _ units: [DutyGroup<Person>], _ today: String, rowHeight:CGFloat) -> some View {
         let date = roster.dates[i]
         let active = date == today
@@ -318,7 +361,7 @@ struct DutyTable: View {
                     .opacity(!hub.inbox.canEditRoster || p.canEdit == true ? 1 : 0.55)
                     .accessibilityLabel(Text(p.name + ", " + date + ", " + DutyCode.detail(code)))
                 if hub.editable || canRequest(p) || (!hub.guest && hub.inbox.canEditRoster && !hub.editorUser.isEmpty && p.canEdit == true) {
-                    Button { cell = ShiftSelection(person:p,index:i,date:date) } label: { value.contentShape(Rectangle()) }.buttonStyle(.plain)
+                    Button { openShift(p,index:i,date:date) } label: { value.contentShape(Rectangle()) }.buttonStyle(.plain)
                 } else { value }
                 }
             }
@@ -349,7 +392,7 @@ struct DutyTable: View {
                         .frame(width:112,height:rowHeight,alignment:.leading)
                         .background(Color.secondary.opacity(0.065))
                     if hub.editable || (!hub.guest && hub.inbox.canEditRoster && p.canEdit == true) {
-                        Button { person = p } label: { label.contentShape(Rectangle()) }.buttonStyle(.plain)
+                        Button { openEmployee(p) } label: { label.contentShape(Rectangle()) }.buttonStyle(.plain)
                     } else { label }
                     }
                 }
@@ -463,17 +506,6 @@ struct DutyTable: View {
             }
         }
         .task(id:adjacentKey) { await loadNeighbor() }
-        .sheet(item:$cell) { selection in
-            if canRequest(selection.person) { StaffRequestCell(cell:selection,roster:roster) }
-            else if hub.editable { ShiftEditor(cell:selection) }
-            else if !hub.guest && hub.inbox.canEditRoster { ScopedCell(cell:selection,roster:roster) }
-        }
-        .sheet(item:$person) { selected in
-            if hub.editable { PersonEditor(existing:selected) }
-            else if !hub.guest && hub.inbox.canEditRoster && selected.canEdit == true {
-                ScopedPerson(person:selected,roster:roster)
-            }
-        }
     }
 }
 
@@ -620,6 +652,7 @@ private struct EditorTools:View {
     }
 }
 struct ScopedSchedule:View {
+    @State private var dutySheet:DutySheet?
     @EnvironmentObject private var hub:Hub
     @Environment(\.verticalSizeClass) private var size
     @State private var period=DutyPeriod()
@@ -631,10 +664,10 @@ struct ScopedSchedule:View {
     @State private var problem=""
     private var month:String { period.date.vn("yyyy-MM") }
     private func table(_ r:Roster,_ wide:Bool)->some View {
-        DutyTable(roster:r,wide:wide,query:$query,selection:$selectedDepartment,job:$job,searching:$searching).id(month)
+        DutyTable(roster:r,wide:wide,query:$query,selection:$selectedDepartment,job:$job,searching:$searching,dutySheet:$dutySheet).id(month)
     }
     var body:some View {
-        Group {
+        ZStack {
             if size == .compact,let r=hub.scopedRoster {
                 table(r,true).toolbar(.hidden,for:.tabBar)
             } else {
@@ -653,7 +686,9 @@ struct ScopedSchedule:View {
                     } else {ProgressView("Đang tải lịch…")}
                 }.modifier(SeasonalScreen())
             }
-        }.task(id:month+String(retry)){
+        }
+        .sheet(item:$dutySheet) { sheet in sheet.content() }
+        .task(id:month+String(retry)){
             problem="";hub.scopedRoster=nil
             do {
                 let roster=try await hub.inbox.schedule(month,guest:hub.guest)
