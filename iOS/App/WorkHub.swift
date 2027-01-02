@@ -76,6 +76,13 @@ final class RotationPolicy: NSObject, UIApplicationDelegate {
                 }
             }
             .environmentObject(updates)
+            .task(id:"staff-session-\(phase)-\(hub.editorUser)-\(hub.locked)") {
+                guard phase == .active,!hub.locked,!hub.editorUser.isEmpty,!hub.inbox.canEditRoster else{return}
+                while !Task.isCancelled {
+                    if await hub.inbox.sessionEnded(), !Task.isCancelled { hub.showLogin();return }
+                    do { try await Task.sleep(nanoseconds:30_000_000_000) } catch { return }
+                }
+            }
             .task(id:"requests-\(phase)-\(hub.admin)-\(hub.locked)") {
                 guard phase == .active, hub.admin, !hub.locked else{return}
                 while !Task.isCancelled {

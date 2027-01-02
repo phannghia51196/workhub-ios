@@ -267,6 +267,7 @@ struct AdminForm: View {
     @State private var stored = false
     @State private var waiting = false
     @State private var problem = ""
+    @State private var askTransfer=false
     private var change:Bool { changing || setup }
     var body:some View {
         NavigationStack {
@@ -341,11 +342,20 @@ struct AdminForm: View {
                     ToolbarItem(placement:.cancellationAction) { Button("Đóng") { dismiss() }.disabled(waiting) }
                 }
             }
+            .alert("Đã đăng nhập trên iPhone khác",isPresented:$askTransfer) {
+                Button("Hủy",role:.cancel){}
+                Button("Đăng xuất máy cũ và tiếp tục",role:.destructive){
+                    let previous=hub.inbox.otherSession
+                    Task { await submit(replace:previous) }
+                }
+            } message: {
+                Text("Chỉ phiên iOS cũ sẽ bị đăng xuất. PC, Android và Web vẫn được giữ.")
+            }
             .onChange(of:username){_,_ in problem="";token=""}
             .onAppear { stored = (try? RosterKeychain.read()) != nil }
         }.interactiveDismissDisabled(waiting)
     }
-    @MainActor private func submit() async {
+    @MainActor private func submit(replace:String = "") async {
         guard !waiting, !hub.locked else { return }
         waiting = true
         defer { waiting = false }
@@ -355,7 +365,8 @@ struct AdminForm: View {
             let change = self.change
             if !isAdmin {
                 guard !name.isEmpty,!change else{return}
-                await hub.inbox.connect(password,user:name)
+                await hub.inbox.connect(password,user:name,replace:replace)
+                if !hub.locked && replace.isEmpty && !hub.inbox.otherSession.isEmpty { askTransfer=true;return }
                 guard !hub.locked else{hub.inbox.reset();return}
                 guard hub.inbox.ready else{problem=hub.inbox.error;return}
                 hub.scopedRoster=nil
@@ -505,6 +516,14 @@ struct StaffLogin:Decodable,Identifiable {
     @Published var ready = false
     private(set) var verifiedAdmin=false
     private(set) var canEditRoster=false
+    private(set) var otherSession=""
+    private struct SignedOut:Error {}
+    func sessionEnded() async -> Bool {
+        guard ready,!cookie.isEmpty else {return false}
+        do { _=try await call("me");return false }
+        catch is SignedOut {return true}
+        catch {return false}
+    }
     private var cookie = ""
     private let base = "https://workhub-shifts.phannghia51196.workers.dev"
     private let session = URLSession(configuration:.ephemeral)
@@ -532,6 +551,7 @@ struct StaffLogin:Decodable,Identifiable {
         var req=URLRequest(url:URL(string:base+"/api")!)
         req.httpMethod="POST"
         req.httpShouldHandleCookies=false
+        req.setValue("WorkHub-iOS/1.5.31",forHTTPHeaderField:"User-Agent")
         req.setValue(base,forHTTPHeaderField:"Origin")
         req.setValue("application/json",forHTTPHeaderField:"Content-Type")
         if !cookie.isEmpty { req.setValue(cookie,forHTTPHeaderField:"Cookie") }
@@ -541,8 +561,14 @@ struct StaffLogin:Decodable,Identifiable {
         let (data,response)=try await session.data(for:req)
         guard let http=response as? HTTPURLResponse,startCookie==cookie else { throw Issue("Phiên đã thay đổi.") }
         guard http.statusCode==200 else {
+            struct ServerIssue:Decodable { let error:String?;let replace:String? }
+            let issue=try? JSONDecoder().decode(ServerIssue.self,from:data)
+            if http.statusCode==423 && action=="login" {
+                otherSession=issue?.replace ?? ""
+            }
+            if http.statusCode==401 && action=="me" && ready {throw SignedOut()}
             if http.statusCode==428 && action=="uploadShifts" { throw UploadError.renew }
-            let message=(try? JSONDecoder().decode([String:String].self,from:data))?["error"]
+            let message=issue?.error
             throw Issue(message?.isEmpty == false ? message! : "Đăng nhập lại để xem yêu cầu.")
         }
         if action=="login" {
@@ -552,8 +578,9 @@ struct StaffLogin:Decodable,Identifiable {
         }
         return data
     }
-    func connect(_ password:String,user:String = "admin") async {
+    func connect(_ password:String,user:String = "admin",replace:String = "") async {
         reset()
+        otherSession=""
         do{
             struct Challenge:Decodable { let nonce:String;let salt:Data }
             let data=try await call("challenge",["user":user])
@@ -561,7 +588,7 @@ struct StaffLogin:Decodable,Identifiable {
             let key=try SharedAdmin.derive(password,ch.salt)
             let msg=Data(("workhub-login:"+user+":"+ch.nonce).utf8)
             let mac=HMAC<SHA256>.authenticationCode(for:msg,using:SymmetricKey(data:key))
-            _=try await call("login",["user":user,"nonce":ch.nonce,"proof":Data(mac).base64EncodedString()])
+            _=try await call("login",["user":user,"replace":replace,"nonce":ch.nonce,"proof":Data(mac).base64EncodedString()])
             if user != "admin" {
                 struct Identity:Decodable { let user:String;let editor:Bool;let admin:Bool }
                 let me=try JSONDecoder().decode(Identity.self,from:try await call("me"))
