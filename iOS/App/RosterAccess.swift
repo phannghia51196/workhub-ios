@@ -352,7 +352,13 @@ struct AdminForm: View {
                 Text("Chỉ phiên iOS cũ sẽ bị đăng xuất. PC, Android và Web vẫn được giữ.")
             }
             .onChange(of:username){_,_ in problem="";token=""}
-            .onAppear { stored = (try? RosterKeychain.read()) != nil }
+            .onAppear {
+                stored = (try? RosterKeychain.read()) != nil
+                if !hub.inbox.signOutNotice.isEmpty {
+                    problem=hub.inbox.signOutNotice
+                    hub.inbox.signOutNotice=""
+                }
+            }
         }.interactiveDismissDisabled(waiting)
     }
     @MainActor private func submit(replace:String = "") async {
@@ -517,6 +523,7 @@ struct StaffLogin:Decodable,Identifiable {
     private(set) var verifiedAdmin=false
     private(set) var canEditRoster=false
     private(set) var otherSession=""
+    var signOutNotice=""
     private struct SignedOut:Error {}
     func sessionEnded() async -> Bool {
         guard ready,!cookie.isEmpty else {return false}
@@ -551,7 +558,7 @@ struct StaffLogin:Decodable,Identifiable {
         var req=URLRequest(url:URL(string:base+"/api")!)
         req.httpMethod="POST"
         req.httpShouldHandleCookies=false
-        req.setValue("WorkHub-iOS/1.5.31",forHTTPHeaderField:"User-Agent")
+        req.setValue("WorkHub-iOS/1.5.32",forHTTPHeaderField:"User-Agent")
         req.setValue(base,forHTTPHeaderField:"Origin")
         req.setValue("application/json",forHTTPHeaderField:"Content-Type")
         if !cookie.isEmpty { req.setValue(cookie,forHTTPHeaderField:"Cookie") }
@@ -566,7 +573,10 @@ struct StaffLogin:Decodable,Identifiable {
             if http.statusCode==423 && action=="login" {
                 otherSession=issue?.replace ?? ""
             }
-            if http.statusCode==401 && action=="me" && ready {throw SignedOut()}
+            if http.statusCode==401 && action=="me" && ready {
+                signOutNotice=issue?.error ?? ""
+                throw SignedOut()
+            }
             if http.statusCode==428 && action=="uploadShifts" { throw UploadError.renew }
             let message=issue?.error
             throw Issue(message?.isEmpty == false ? message! : "Đăng nhập lại để xem yêu cầu.")
